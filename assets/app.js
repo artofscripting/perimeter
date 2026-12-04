@@ -103,6 +103,15 @@
     else if (parts[1]) { slug = parts.slice(1).join("/"); }   // #aws/<section> means the baseline
     return { p: p, v: v, slug: slug };
   }
+  /* The tab title follows the address, so bookmarks, history entries and
+     shared links name the guide (and section) they point at. */
+  var SITE_TITLE = document.title;
+  function setTitle() {
+    var s = parseHash();
+    if (!s) { document.title = SITE_TITLE; return; }
+    var h = s.slug && s.p === current.p && s.v === current.v ? document.getElementById(s.slug) : null;
+    document.title = (h && docEl.contains(h) ? titleOf(h) + " · " : "") + guideInfo(s.p, s.v).label + " — Perimeter";
+  }
   function configureMarked() {
     if (window.marked && marked.setOptions) {
       marked.setOptions({ gfm: true, breaks: false, headerIds: false, mangle: false });
@@ -146,6 +155,7 @@
     if (peering) lastPeering = v;
     else lastVariant = v;
     var info = guideInfo(p, v);
+    setTitle();
 
     tabs.forEach(function (t) { t.setAttribute("aria-selected", String(t.dataset.p === p)); });
     variantBtns.forEach(function (b) { b.setAttribute("aria-selected", String(b.dataset.v === lastVariant)); });
@@ -203,6 +213,7 @@
     buildToc(docEl);
     addHeadingAnchors(docEl);
     printMeta();
+    setTitle();
     if (opts.slug && goToSection(opts.slug, !opts.instant)) return;
     if (opts.scroll) guidesEl.scrollIntoView({ block: "start", behavior: motion(!opts.instant) });
   }
@@ -1561,6 +1572,7 @@
       tocMobile.open = false;
       var h = hashFor(current.p, current.v, id);
       if (location.hash !== h) history.pushState(null, "", h);
+      setTitle();
       goToSection(id, true);
     });
   }
@@ -1616,6 +1628,7 @@
      inside a guide all just change the hash, and this reacts to it. */
   function onHashChange() {
     var s = parseHash();
+    setTitle();
     if (!s) return;
     if (s.p !== current.p || s.v !== current.v) { render(s.p, s.v, { scroll: true, slug: s.slug }); return; }
     if (s.slug && goToSection(s.slug, true)) return;
