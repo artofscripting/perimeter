@@ -287,24 +287,35 @@
     diagramSource(url).then(function (result) {
       if (img.dataset.values !== wanted) return;      // the values changed again meanwhile
       var doc = new DOMParser().parseFromString(result[0], "image/svg+xml"), changed = result[1];
-      if (doc.querySelector("parsererror")) return;
+      if (doc.querySelector("parsererror")) throw new Error("Invalid diagram SVG: " + url);
       doc.querySelectorAll("[data-field]").forEach(function (el) {
         var mine = diagramValue(el.getAttribute("data-field"));
         if (mine) { el.textContent = mine; changed = true; }
       });
       if (!changed) { if (img.getAttribute("src") !== url) img.src = url; return; }
+      var headingContext = null;
       doc.querySelectorAll("text[data-max]").forEach(function (label) {
         var size = parseFloat(label.getAttribute("font-size")) || 12;
         var per = /mono/i.test(label.getAttribute("font-family") || "") ? 0.62 : 0.58;
         var max = parseFloat(label.getAttribute("data-max"));
-        if (label.textContent.length * size * per > max) {
-          label.setAttribute("textLength", String(max));
+        var width = label.textContent.length * size * per;
+        if (label.hasAttribute("data-heading")) {
+          if (!headingContext) headingContext = document.createElement("canvas").getContext("2d");
+          if (!headingContext) throw new Error("Unable to measure diagram headings.");
+          var family = label.getAttribute("font-family") || doc.documentElement.getAttribute("font-family") || "sans-serif";
+          headingContext.font = (label.getAttribute("font-weight") || "normal") + " " + size + "px " + family;
+          width = headingContext.measureText(label.textContent).width;
+        }
+        // Leave room for glyphs whose ink extends beyond their measured advance.
+        var limit = label.hasAttribute("data-heading") ? max - 4 : max;
+        if (width > limit) {
+          label.setAttribute("textLength", String(limit));
           label.setAttribute("lengthAdjust", "spacingAndGlyphs");
         }
       });
       img.src = "data:image/svg+xml;charset=utf-8," +
         encodeURIComponent(new XMLSerializer().serializeToString(doc.documentElement));
-    }).catch(function () { /* keep the generated image */ });
+    }).catch(function (error) { console.error("Could not personalize diagram:", error); });
   }
 
   function addHeadingIds(root) {

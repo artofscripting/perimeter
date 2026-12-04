@@ -41,10 +41,10 @@ function icon(icons, name, x, y, size, color) {
 // `value` is a string or a list of [text, field?, color?, weight?] runs. A run with a
 // field is one of the site's "your values"; the site swaps the reader's value into it
 // and squeezes the label (textLength) if the result would be wider than `max`.
-function text(x, y, value, { size = 12, weight, color, anchor, family, spacing, max } = {}) {
+function text(x, y, value, { size = 12, weight, color, anchor, family, spacing, max, heading } = {}) {
   const runs = typeof value === "string" ? esc(value) : value.map(([run, field, fill, bold]) =>
     `<tspan${field ? ` data-field="${field}"` : ""}${fill ? ` fill="${fill}"` : ""}${bold ? ` font-weight="${bold}"` : ""}>${esc(run)}</tspan>`).join("");
-  return `<text x="${n(x)}" y="${n(y)}" font-size="${size}"${weight ? ` font-weight="${weight}"` : ""}${family ? ` font-family="${family}"` : ""}${spacing ? ` letter-spacing="${spacing}"` : ""}${anchor ? ` text-anchor="${anchor}"` : ""}${max ? ` data-max="${Math.floor(max)}"` : ""} fill="${color}">${runs}</text>`;
+  return `<text x="${n(x)}" y="${n(y)}" font-size="${size}"${weight ? ` font-weight="${weight}"` : ""}${family ? ` font-family="${family}"` : ""}${spacing ? ` letter-spacing="${spacing}"` : ""}${anchor ? ` text-anchor="${anchor}"` : ""}${max ? ` data-max="${Math.floor(max)}"` : ""}${heading ? ' data-heading="true"' : ""} fill="${color}">${runs}</text>`;
 }
 
 // Node height for a title, `lines` detail rows and an optional tag/note row.
@@ -65,19 +65,29 @@ function roundedPath(points, radius = 10) {
   return `${d} L${last[0]},${last[1]}`;
 }
 
-export function render(spec, theme, icons) {
+export function render(spec, theme, icons, logos) {
   const c = base[theme];
   const [accent, accentText, chip] = accents[spec.accent][theme];
   const edgeColor = { allow: c.allow, private: c.private, public: accent, blocked: c.danger };
   const out = [];
   const edges = [];
+  const logo = spec.providerLogo && logos?.[spec.providerLogo];
+  if (spec.providerLogo && !logo) throw new Error(`Unknown provider logo: ${spec.providerLogo}`);
+  const bodyOffset = spec.bodyOffset ?? 0, height = spec.height + bodyOffset;
+  const logoX = spec.width - 200, headingMax = logoX - 40 - 16;
+  const maxHeading = (max) => logo ? Math.min(max ?? headingMax, headingMax) : max;
 
   const card = (x, y, w, h, body, { stroke = c.cardStroke, width = 1.5, fill = c.card, tint } = {}) =>
     `<g class="card"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12" fill="${fill}" stroke="${stroke}" stroke-width="${width}" filter="url(#shadow)"/>${tint ? `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12" fill="${accent}" fill-opacity="${tint}"/>` : ""}${body}</g>`;
 
-  out.push(`<rect width="${spec.width}" height="${spec.height}" fill="${c.bg}"/>`);
-  out.push(text(40, 46, spec.title, { size: 24, weight: 700, color: c.title, max: spec.titleMax }));
-  out.push(text(40, 72, spec.subtitle, { size: 14, color: c.subtitle, max: spec.subtitleMax }));
+  out.push(`<rect width="${spec.width}" height="${height}" fill="${c.bg}"/>`);
+  out.push(text(40, 46, spec.title, { size: 24, weight: 700, color: c.title, max: maxHeading(spec.titleMax), heading: !!logo }));
+  out.push(text(40, 72, spec.subtitle, { size: 14, color: c.subtitle, max: maxHeading(spec.subtitleMax), heading: !!logo }));
+  if (logo) {
+    const artwork = logo.replace(/^<svg\b/, `<svg x="${logoX + 10}" y="22" width="140" height="52"`);
+    out.push(`<g class="provider-logo" data-provider="${esc(spec.providerLogo)}" aria-hidden="true"><rect x="${logoX}" y="16" width="160" height="64" rx="12" fill="#ffffff" stroke="${c.cardStroke}" stroke-width="1.5"/>${artwork}</g>`);
+  }
+  if (bodyOffset) out.push(`<g transform="translate(0 ${bodyOffset})">`);
 
   for (const item of spec.items) {
     const { x, y, w } = item;
@@ -181,6 +191,7 @@ export function render(spec, theme, icons) {
       out.push(`<text x="${edge.at[0]}" y="${edge.at[1]}" font-size="11.5" font-weight="600" fill="${color}"${edge.anchor ? ` text-anchor="${edge.anchor}"` : ""} stroke="${c.bg}" stroke-width="5" stroke-linejoin="round" paint-order="stroke">${esc(edge.label)}</text>`);
     }
   }
+  if (bodyOffset) out.push("</g>");
 
   const legend = {
     allow: ["line", c.allow, spec.allowLegend ?? "allowed from allowlist"],
@@ -199,7 +210,7 @@ export function render(spec, theme, icons) {
     lx += step;
   }
   for (const [key, lx, line] of placed) {
-    const ly = spec.height - 28 - (row - line) * 26;
+    const ly = height - 28 - (row - line) * 26;
     const [kind, color, label, fill] = legend[key];
     if (kind === "box") out.push(`<rect x="${lx + 8}" y="${ly - 7}" width="16" height="16" rx="4" fill="${fill}" stroke="${color}" stroke-width="1.5"/>`);
     else out.push(`<path d="M${lx},${ly + 1} L${lx + 28},${ly + 1}" stroke="${color}" stroke-width="2.5"${kind === "dash" ? ' stroke-dasharray="5 5"' : ""} marker-end="url(#arrow-${key === "blocked" ? "blocked" : key})"/>`);
@@ -209,5 +220,5 @@ export function render(spec, theme, icons) {
   const markers = Object.entries(edgeColor).map(([kind, color]) =>
     `<marker id="arrow-${kind}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${color}"/></marker>`).join("");
   const defs = `<defs>${markers}<filter id="shadow" x="-10%" y="-10%" width="120%" height="140%"><feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="${c.shadow}"/></filter></defs>`;
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${spec.width}" height="${spec.height}" viewBox="0 0 ${spec.width} ${spec.height}" font-family="${font}" role="img" aria-label="${esc(spec.ariaLabel ?? spec.title)}"><title>${esc(spec.title)}</title>${defs}${out.join("")}</svg>\n`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${spec.width}" height="${height}" viewBox="0 0 ${spec.width} ${height}" font-family="${font}" role="img" aria-label="${esc(spec.ariaLabel ?? spec.title)}"><title>${esc(spec.title)}</title>${defs}${out.join("")}</svg>\n`;
 }

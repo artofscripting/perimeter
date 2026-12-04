@@ -78,6 +78,7 @@ function baseline(p, d, o) {
   const sideY = row1 + (stack - nodeHeight(2)) / 2;
   return {
     accent: p.accent, width: 1000, height: 726 + shift, title: d.title, subtitle: d.subtitle,
+    providerLogo: p.accent, bodyOffset: 76,
     privateLegend: p.privateLegend, legend: ["allow", "private", "blocked"],
     items: [
       { type: "internet", x: 700, y: 22, w: 260, title: "Public Internet", sub: d.internet, to: [830, 112] },
@@ -127,6 +128,7 @@ function edge(p, d, o) {
   const extra = Math.max(row2Height, nodeHeight(services.lines.length, footerOf(services))) - row2Height;
   return {
     accent: p.accent, width: 1000, height: 1012 + shift + extra, title: d.title, subtitle: d.subtitle,
+    providerLogo: p.accent,
     privateLegend: p.privateLegend, allowLegend: "admin access from allowlist",
     legend: ["public", "inspect", "private", "nodirect", "allow"],
     items: [

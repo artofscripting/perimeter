@@ -93,12 +93,14 @@ records a hash of its Mermaid source, so `npm test` fails until both are
 regenerated together. Labels that show one of the site's "your values"
 (allowlist ranges, hostname, region, project) are tagged with `data-field`;
 the site swaps the reader's values into the SVG in the browser.
-`npm run diagrams` also writes `scripts/diagram-icons.js`, the icons the browser
-needs to redraw diagrams for the workload and IdP options.
+`npm run diagrams` also writes `scripts/diagram-icons.js` and
+`scripts/diagram-logos.js` for browser-redrawn diagrams. Each provider's
+baseline and public-edge diagrams embed its existing stylized `logo.svg`
+artwork, so the badges also work offline and in both themes.
 Icons are from
 [Material Design Icons](https://pictogrammers.com/library/mdi/) (Apache-2.0)
 and are embedded at build time; generation needs only Node.js.
-Cloud logos and the social card are separate artwork.
+The source cloud logos and the social card are separate artwork.
 Run `npm test` to check source/image synchronization and browser rendering,
 including label overflow, light/dark themes, mobile widths, print and
 failed-image fallback. The tests need a Chrome-compatible browser: Puppeteer
