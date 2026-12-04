@@ -121,6 +121,15 @@ normally downloads its own; to use an existing installation, set
 `PUPPETEER_SKIP_DOWNLOAD=true` before `npm ci` and `PUPPETEER_EXECUTABLE_PATH`
 to its executable before `npm test`.
 
+### Plain pages for search engines and no-JavaScript readers
+
+The interactive site renders the Markdown in the browser behind `#` addresses,
+which a search engine cannot index as separate pages. So every guide also has a
+plain HTML copy at its own address (`aws/`, `aws/public-edge.html`,
+`peering/aws-azure.html` and so on), listed in `sitemap.xml` and at the foot of
+the site. They are generated: after editing a guide, run `npm run pages` and
+commit the result. `npm test` fails while a copy is out of date.
+
 ### Logging
 
 All three baseline Terraform modules now enable network and audit logging.

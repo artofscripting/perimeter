@@ -195,7 +195,11 @@
           </details>
           <!-- shown only on paper: which guide this is, where it came from and when -->
           <p class="print-meta" id="print-meta"></p>
-          <article class="markdown-body" id="doc"></article>
+          <article class="markdown-body" id="doc">
+            <!-- replaced by the guide once the script runs -->
+            <noscript><p class="notice">The interactive guides need JavaScript. Each one also has a
+              plain page that does not; they are listed at the foot of this page.</p></noscript>
+          </article>
         </div>
       </div>
     </section>
@@ -206,6 +210,12 @@
       <p><strong>Perimeter</strong> — locked-down cloud reference architectures. Replace the placeholder
       ranges (<code>203.0.113.0/24</code>, <code>198.51.100.7/32</code>, <code>192.0.2.10/32</code>)
       with your real office/VPN/admin CIDRs before applying anything.</p>
+      <p><strong>Plain pages.</strong> Every guide also has a plain HTML page that needs no JavaScript:
+        <a href="aws/">AWS baseline</a> &middot; <a href="aws/public-edge.html">AWS public edge</a> &middot;
+        <a href="azure/">Azure baseline</a> &middot; <a href="azure/public-edge.html">Azure public edge</a> &middot;
+        <a href="gcp/">Google Cloud baseline</a> &middot; <a href="gcp/public-edge.html">Google Cloud public edge</a> &middot;
+        <a href="peering/aws-azure.html">AWS + Azure peering</a> &middot; <a href="peering/aws-gcp.html">AWS + Google Cloud peering</a> &middot;
+        <a href="peering/azure-gcp.html">Azure + Google Cloud peering</a>.</p>
       <p><strong>Source.</strong> Everything here lives in
       <a href="https://github.com/artofscripting/perimeter" target="_blank" rel="noopener">github.com/artofscripting/perimeter</a>.</p>
       <p><strong>License.</strong> Guides, commands and site code are released under the

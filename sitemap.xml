@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://artofscripting.github.io/perimeter/</loc></url>
+  <url><loc>https://artofscripting.github.io/perimeter/aws/</loc></url>
+  <url><loc>https://artofscripting.github.io/perimeter/aws/public-edge.html</loc></url>
+  <url><loc>https://artofscripting.github.io/perimeter/azure/</loc></url>
+  <url><loc>https://artofscripting.github.io/perimeter/azure/public-edge.html</loc></url>
+  <url><loc>https://artofscripting.github.io/perimeter/gcp/</loc></url>
+  <url><loc>https://artofscripting.github.io/perimeter/gcp/public-edge.html</loc></url>
+  <url><loc>https://artofscripting.github.io/perimeter/peering/aws-azure.html</loc></url>
+  <url><loc>https://artofscripting.github.io/perimeter/peering/aws-gcp.html</loc></url>
+  <url><loc>https://artofscripting.github.io/perimeter/peering/azure-gcp.html</loc></url>
+</urlset>

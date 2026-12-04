@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://artofscripting.github.io/perimeter/sitemap.xml
