@@ -49,6 +49,9 @@ test("diagram labels stay inside their cards and the canvas", { timeout: 60000 }
               }
             }
             const canvas = { x: 0, y: 0, width: svg.viewBox.baseVal.width, height: svg.viewBox.baseVal.height };
+            for (const label of svg.querySelectorAll("text[data-max]")) {
+              if (label.getBBox().width > Number(label.getAttribute("data-max"))) bad.push(label.textContent);
+            }
             for (const label of svg.querySelectorAll("text")) {
               if (!inside(label.getBBox(), canvas, 16)) bad.push(label.textContent);
             }
@@ -154,6 +157,35 @@ test("site diagrams preserve themes, print, mobile, values, search and error fal
     await page.reload({ waitUntil: "networkidle0" });
     assert(await page.$eval("#doc", (doc) => [...doc.querySelectorAll(".val")].some((value) => value.textContent === "203.0.113.0/25")));
     assert(await page.$eval("#doc details", (details) => details.textContent.includes("203.0.113.0/24")));
+    const mine = { cidr1: "203.0.113.0/25", cidr2: "100.100.100.100/32", awsRegion: "ap-southeast-2", host: "portal.long-example-name.example.org" };
+    await page.evaluate((v) => localStorage.setItem("perimeter.values.v1", JSON.stringify(v)), mine);
+    for (const [route, expected] of [["#aws", [mine.cidr1, mine.cidr2, mine.awsRegion, "192.0.2.10/32"]], ["#aws/edge", [mine.host, mine.awsRegion]]]) {
+      await page.goto(base + route, { waitUntil: "networkidle0" });
+      await page.reload({ waitUntil: "networkidle0" });
+      await page.waitForFunction(() => [...document.querySelectorAll("figure.diagram img")].every((image) => image.src.startsWith("data:") && image.complete));
+      const sources = await page.$$eval("figure.diagram img", (images) => images.map((image) =>
+        [!!image.closest("#doc"), decodeURIComponent(image.src.split(",")[1])]));
+      assert.equal(sources.length, 4, route);
+      for (const [inGuide, svg] of sources) {
+        const probe = await browser.newPage();
+        await probe.setContent(svg);
+        const fit = await probe.evaluate(() => {
+          const svg = document.querySelector("svg"), bad = [];
+          for (const label of svg.querySelectorAll("text[data-max]")) {
+            const box = label.getBBox(), max = Number(label.getAttribute("data-max"));
+            if (box.width > max + 1) bad.push(label.textContent);
+          }
+          return { text: svg.textContent, bad };
+        });
+        await probe.close();
+        assert.deepEqual(fit.bad, [], `${route}: personalized labels overflow`);
+        for (const value of inGuide ? expected : [mine.cidr1, mine.cidr2]) assert(fit.text.includes(value), `${route} diagram shows ${value}`);
+      }
+      assert.deepEqual(await page.evaluate(() => window.cspErrors), [], route);
+    }
+    await page.evaluate(() => localStorage.removeItem("perimeter.values.v1"));
+    await page.reload({ waitUntil: "networkidle0" });
+    assert(await page.$$eval("figure.diagram img", (images) => images.every((image) => image.getAttribute("src").endsWith(".svg"))));
     await page.click("#search-open");
     await page.type("#search-input", "logging");
     await page.waitForFunction(() => document.querySelectorAll("#search-results li").length > 0);

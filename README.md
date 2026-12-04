@@ -72,7 +72,10 @@ specs in `scripts/diagrams.js` (rendered by `scripts/diagram-kit.js`), so when
 you edit a Mermaid block, update the matching spec too, then run `npm ci` and
 `npm run diagrams` and commit the updated SVGs with the Markdown. Each SVG
 records a hash of its Mermaid source, so `npm test` fails until both are
-regenerated together. Icons are from
+regenerated together. Labels that show one of the site's "your values"
+(allowlist ranges, hostname, region, project) are tagged with `data-field`;
+the site swaps the reader's values into the SVG in the browser.
+Icons are from
 [Material Design Icons](https://pictogrammers.com/library/mdi/) (Apache-2.0)
 and are embedded at build time; generation needs only Node.js.
 Cloud logos and the social card are separate artwork.

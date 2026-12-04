@@ -201,10 +201,56 @@
           figure.appendChild(pre);
         });
         img.src = base + "/" + name + (theme === "dark" ? "-dark" : "") + ".svg";
+        personalizeDiagram(img);
         figure.appendChild(img);
       });
       pre.replaceWith(figure);
     });
+  }
+
+  /* The diagrams tag the guide's example values (data-field). When the reader
+     has their own, fetch the SVG, put their values in and show it as a data:
+     image, which the CSP already allows. A label that would now be too wide
+     for its box (data-max) is squeezed to fit. On any failure the generated
+     image stays as it is. */
+  var diagramSources = {};
+  function personalizeDiagram(img) {
+    var url = img.dataset.src || img.getAttribute("src");
+    var wanted = JSON.stringify(values);
+    img.dataset.src = url;
+    img.dataset.values = wanted;
+    if (!Object.keys(values).length) {
+      if (img.getAttribute("src") !== url) img.src = url;
+      return;
+    }
+    if (!diagramSources[url]) {
+      diagramSources[url] = fetch(url, { cache: "no-cache" }).then(function (r) {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.text();
+      });
+      diagramSources[url].catch(function () { delete diagramSources[url]; });
+    }
+    diagramSources[url].then(function (source) {
+      if (img.dataset.values !== wanted) return;      // the values changed again meanwhile
+      var doc = new DOMParser().parseFromString(source, "image/svg+xml"), changed = false;
+      if (doc.querySelector("parsererror")) return;
+      doc.querySelectorAll("[data-field]").forEach(function (el) {
+        var mine = values[el.getAttribute("data-field")];
+        if (mine) { el.textContent = mine; changed = true; }
+      });
+      if (!changed) { if (img.getAttribute("src") !== url) img.src = url; return; }
+      doc.querySelectorAll("text[data-max]").forEach(function (label) {
+        var size = parseFloat(label.getAttribute("font-size")) || 12;
+        var per = /mono/i.test(label.getAttribute("font-family") || "") ? 0.62 : 0.58;
+        var max = parseFloat(label.getAttribute("data-max"));
+        if (label.textContent.length * size * per > max) {
+          label.setAttribute("textLength", String(max));
+          label.setAttribute("lengthAdjust", "spacingAndGlyphs");
+        }
+      });
+      img.src = "data:image/svg+xml;charset=utf-8," +
+        encodeURIComponent(new XMLSerializer().serializeToString(doc.documentElement));
+    }).catch(function () { /* keep the generated image */ });
   }
 
   function addHeadingIds(root) {
@@ -507,8 +553,11 @@
     badge.hidden = !count; badge.textContent = count ? String(count) : "";
     note.hidden = !count;
     document.getElementById("values-note-text").textContent = count
-      ? "Commands show " + (count === 1 ? "one value of yours" : count + " values of yours") + ", highlighted where they appear."
+      ? "Commands and diagrams show " + (count === 1 ? "one value of yours" : count + " values of yours") + "; in commands they are highlighted."
       : "";
+    document.querySelectorAll("figure.diagram img").forEach(function (img) {
+      if (!img.closest("#doc")) personalizeDiagram(img);   // the overview; guide diagrams repaint with the guide
+    });
   }
 
   function initValues() {

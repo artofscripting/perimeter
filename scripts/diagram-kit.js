@@ -42,8 +42,13 @@ function icon(name, x, y, size, color) {
   return `<svg x="${n(x)}" y="${n(y)}" width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true">${data.body.replaceAll("currentColor", color)}</svg>`;
 }
 
-function text(x, y, value, { size = 12, weight, color, anchor, family, spacing } = {}) {
-  return `<text x="${n(x)}" y="${n(y)}" font-size="${size}"${weight ? ` font-weight="${weight}"` : ""}${family ? ` font-family="${family}"` : ""}${spacing ? ` letter-spacing="${spacing}"` : ""}${anchor ? ` text-anchor="${anchor}"` : ""} fill="${color}">${esc(value)}</text>`;
+// `value` is a string or a list of [text, field?, color?, weight?] runs. A run with a
+// field is one of the site's "your values"; the site swaps the reader's value into it
+// and squeezes the label (textLength) if the result would be wider than `max`.
+function text(x, y, value, { size = 12, weight, color, anchor, family, spacing, max } = {}) {
+  const runs = typeof value === "string" ? esc(value) : value.map(([run, field, fill, bold]) =>
+    `<tspan${field ? ` data-field="${field}"` : ""}${fill ? ` fill="${fill}"` : ""}${bold ? ` font-weight="${bold}"` : ""}>${esc(run)}</tspan>`).join("");
+  return `<text x="${n(x)}" y="${n(y)}" font-size="${size}"${weight ? ` font-weight="${weight}"` : ""}${family ? ` font-family="${family}"` : ""}${spacing ? ` letter-spacing="${spacing}"` : ""}${anchor ? ` text-anchor="${anchor}"` : ""}${max ? ` data-max="${Math.floor(max)}"` : ""} fill="${color}">${runs}</text>`;
 }
 
 // Node height for a title, `lines` detail rows and an optional tag/note row.
@@ -92,6 +97,11 @@ export function render(spec, theme) {
           out.push(`<rect x="${x + w - bw - 14}" y="${y + 9}" width="${bw}" height="24" rx="12" fill="${c.dangerFill}" stroke="${c.danger}"/>`);
           out.push(text(x + w - bw / 2 - 14, y + 25, item.badge, { size: 11, weight: 700, color: c.dangerText, anchor: "middle" }));
         }
+        if (item.meta) {
+          const runs = item.meta.flatMap(([label, value, field], i) =>
+            [[(i ? "  ·  " : "") + label + " "], [value, field, accentText, 700]]);
+          out.push(text(x + w - 18, y + 23, runs, { size: 12, color: c.muted, anchor: "end", max: x + w - 18 - Math.max(x + chipWidth + 18, item.metaFrom ?? 0) }));
+        }
         break;
       }
       case "zone":
@@ -117,11 +127,11 @@ export function render(spec, theme) {
         const h = allowlistHeight(item.rows.length, item.footer.length);
         let body = text(x + 20, y + 32, item.heading, { size: 13, weight: 700, color: accentText, spacing: 1.2 });
         body += text(x + 20, y + 51, item.sub, { size: 11.5, color: c.muted });
-        item.rows.forEach(([key, value], i) => {
+        item.rows.forEach(([key, value, field], i) => {
           const ry = y + 64 + i * 42;
           body += `<rect x="${x + 16}" y="${ry}" width="${w - 32}" height="34" rx="8" fill="${c.row}" stroke="${c.cardStroke}"/>`;
           body += text(x + 30, ry + 22, key, { size: 12.5, weight: 600, color: c.text });
-          body += text(x + 86, ry + 22, value, { size: 12.5, color: c.text, family: mono });
+          body += text(x + 86, ry + 22, [[value, field]], { size: 12.5, color: c.text, family: mono, max: w - 114 });
         });
         item.footer.forEach((line, i) => {
           body += text(x + 20, y + 64 + item.rows.length * 42 + 20 + i * 18, line, { size: 12, weight: 600, color: accentText });
@@ -144,9 +154,11 @@ export function render(spec, theme) {
           waf: [c.wafFill, c.wafStroke, c.wafText, "shield-check"]
         }[item.tone];
         const h = item.h ?? 40;
-        const width = 30 + textWidth(item.text, 13, true);
-        const start = x + (w - width) / 2;
-        out.push(`<g class="card"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${h / 2}" fill="${styles[0]}" stroke="${styles[1]}" stroke-width="1.5"/>${icon(styles[3], start, y + h / 2 - 10, 20, styles[2])}${text(start + 28, y + h / 2 + 4.5, item.text, { size: 13, weight: 700, color: styles[2] })}</g>`);
+        const [hostPrefix, host, hostField] = item.host ?? [];
+        const titleWidth = textWidth(item.text, 13, true);
+        const width = 28 + titleWidth + (item.host ? 10 + textWidth(hostPrefix + host, 13) : 0);
+        const start = x + (w - width) / 2, hostX = start + 28 + titleWidth + 10;
+        out.push(`<g class="card"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${h / 2}" fill="${styles[0]}" stroke="${styles[1]}" stroke-width="1.5"/>${icon(styles[3], start, y + h / 2 - 10, 20, styles[2])}${text(start + 28, y + h / 2 + 4.5, item.text, { size: 13, weight: 700, color: styles[2] })}${item.host ? text(hostX, y + h / 2 + 4.5, [[hostPrefix], [host, hostField]], { size: 13, color: c.muted, max: x + w - 20 - hostX }) : ""}</g>`);
         break;
       }
       case "edge":

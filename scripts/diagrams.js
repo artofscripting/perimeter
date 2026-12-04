@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { allowlistHeight, nodeHeight } from "./diagram-kit.js";
 
-const knownNetworks = [["HQ", "203.0.113.0/24"], ["VPN", "198.51.100.7/32"], ["Admin", "192.0.2.10/32"]];
+const knownNetworks = [["HQ", "203.0.113.0/24", "cidr1"], ["VPN", "198.51.100.7/32", "cidr2"], ["Admin", "192.0.2.10/32", "cidr3"]];
 
 function baseline(d) {
   const sideX = d.side.inZone ? 660 : 680;
@@ -12,7 +12,7 @@ function baseline(d) {
     items: [
       { type: "internet", x: 700, y: 22, w: 260, title: "Public Internet", sub: d.internet, to: [830, 112] },
       { type: "allowlist", x: 40, y: 160, w: 236, heading: "KNOWN NETWORKS", sub: "the one allowlist object", rows: knownNetworks, footer: [d.allowlist] },
-      { type: "boundary", x: 316, y: 112, w: 644, h: 456, label: d.network },
+      { type: "boundary", x: 316, y: 112, w: 644, h: 456, label: d.network, meta: d.meta },
       { type: "zone", x: 346, y: 164, w: d.side.inZone ? 584 : 310, h: 156, label: d.appZone },
       { type: "node", x: 366, y: top, w: 270, tone: "accent", ...d.app },
       { type: "node", x: sideX, y: top, w: 250, h: nodeHeight(2), ...d.side },
@@ -32,10 +32,10 @@ function edge(d) {
     accent: d.accent, width: 1000, height: 712, title: d.title, subtitle: d.subtitle,
     privateLegend: d.privateLegend, legend: ["public", "inspect", "private", "nodirect"],
     items: [
-      { type: "pill", tone: "users", x: 400, y: 92, w: 200, text: "Public users" },
+      { type: "pill", tone: "users", x: 320, y: 92, w: 360, text: "Public users", host: ["https://", "app.example.com", "host"] },
       { type: "node", tone: "tint", x: 150, y: 152, w: 700, h: 70, ...d.cdn },
       { type: "pill", tone: "waf", x: 540, y: 167, w: 294, text: d.waf },
-      { type: "boundary", x: 120, y: 252, w: 760, h: 178, label: d.edgeNetwork },
+      { type: "boundary", x: 120, y: 252, w: 760, h: 178, label: d.edgeNetwork, meta: d.meta, metaFrom: 420 },
       { type: "node", tone: "accent", x: 150, y: 300, w: 340, h: 106, icon: "sitemap", ...d.gateway },
       { type: "node", x: 510, y: 300, w: 340, h: 106, icon: "wall-fire", ...d.firewall },
       { type: "boundary", tone: "neutral", x: 120, y: 470, w: 760, h: 196, label: d.privateNetwork, badge: d.badge },
@@ -82,6 +82,7 @@ export const diagrams = [
   ["README.md", "architecture", shared],
   [join("aws", "README.md"), join("aws", "architecture"), baseline({
     accent: "aws",
+    meta: [["region", "us-east-1", "awsRegion"]],
     title: "AWS — Locked-down VPC, access by IP allowlist",
     subtitle: "No bastion · all assets private in one VPC · services reached over PrivateLink",
     internet: "no public IPs · no open ingress",
@@ -97,6 +98,7 @@ export const diagrams = [
   })],
   [join("aws", "public-edge.md"), join("aws", "public-edge"), edge({
     accent: "aws",
+    meta: [["region", "us-east-1", "awsRegion"]],
     title: "AWS — Public edge in front of the private VPC",
     subtitle: "CloudFront + WAF → ALB web gateway → private app · Network Firewall inspects egress",
     cdn: { icon: "web-check", title: "Amazon CloudFront · CDN + TLS", lines: ["global edge, caching"] },
@@ -114,6 +116,7 @@ export const diagrams = [
   })],
   [join("azure", "README.md"), join("azure", "architecture"), baseline({
     accent: "azure",
+    meta: [["location", "eastus", "azLocation"]],
     title: "Azure — Locked-down VNet, access by IP allowlist",
     subtitle: "No bastion · all assets private in one VNet · services reached over Private Link",
     internet: "public network access: Disabled",
@@ -130,6 +133,7 @@ export const diagrams = [
   })],
   [join("azure", "public-edge.md"), join("azure", "public-edge"), edge({
     accent: "azure",
+    meta: [["location", "eastus", "azLocation"]],
     title: "Azure — Public edge in front of the private VNet",
     subtitle: "Front Door + WAF → Application Gateway (WAF v2) → private app · Azure Firewall egress",
     cdn: { icon: "web-check", title: "Azure Front Door Premium", lines: ["CDN + TLS · global edge · private origin"] },
@@ -148,6 +152,7 @@ export const diagrams = [
   })],
   [join("gcp", "README.md"), join("gcp", "architecture"), baseline({
     accent: "gcp",
+    meta: [["project", "perimeter-prod", "gcpProject"], ["region", "us-central1", "gcpRegion"]],
     title: "GCP — Locked-down VPC, access by IP allowlist",
     subtitle: "No bastion · no external IPs · Private Google Access + Private Service Connect",
     internet: "egress denied · no external IPs",
@@ -163,6 +168,7 @@ export const diagrams = [
   })],
   [join("gcp", "public-edge.md"), join("gcp", "public-edge"), edge({
     accent: "gcp",
+    meta: [["project", "perimeter-prod", "gcpProject"], ["region", "us-central1", "gcpRegion"]],
     title: "GCP — Public edge in front of the private backend",
     subtitle: "External Application LB + Cloud Armor + Cloud CDN → private Cloud Run · Cloud NGFW egress",
     cdn: { icon: "web-check", title: "Global external Application LB", lines: ["Cloud CDN + TLS · anycast · managed certs"] },
