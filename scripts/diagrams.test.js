@@ -183,6 +183,44 @@ test("site diagrams preserve themes, print, mobile, values, search and error fal
       }
       assert.deepEqual(await page.evaluate(() => window.cspErrors), [], route);
     }
+    await page.evaluate(() => localStorage.setItem("perimeter.values.v1", JSON.stringify({ cidrs: ["10.1.0.0/16", "10.2.0.0/16", "10.3.0.0/16", "10.4.0.0/16", "10.5.0.0/16"] })));
+    await page.goto(base + "#gcp", { waitUntil: "networkidle0" });
+    await page.reload({ waitUntil: "networkidle0" });
+    const five = await page.$eval("#doc", (doc) => ({
+      code: [...doc.querySelectorAll("pre code")].filter((c) => !c.closest("details")).map((c) => c.textContent).join("\n"),
+      badge: document.getElementById("values-badge").textContent
+    }));
+    assert.equal(five.badge, "5");
+    assert(five.code.includes('ALLOWLIST="10.1.0.0/16,10.2.0.0/16,10.3.0.0/16,10.4.0.0/16,10.5.0.0/16"'), "one-line list holds every network");
+    assert(/"10\.4\.0\.0\/16",\s+# Known network 4\n\s*"10\.5\.0\.0\/16",\s+# Known network 5\n\]/.test(five.code), "hcl list grows a line per network");
+    assert.equal((five.code.match(/ufw allow proto tcp from 10\.\d\.0\.0\/16 to any port 22/g) || []).length, 5, "ufw rule per network");
+    assert(!/203\.0\.113\.0\/24|192\.0\.2\.10\/32/.test(five.code.replace(/ALLOWLIST="[^"]*203\.0\.113\.64[^"]*"/, "")), "no example ranges left");
+    await page.waitForFunction(() => [...document.querySelectorAll("#doc figure.diagram img")].every((image) => image.src.startsWith("data:") && image.complete));
+    const fiveSvg = await page.$eval("#doc figure.diagram img", (image) => decodeURIComponent(image.src.split(",")[1]));
+    assert(fiveSvg.includes("10.3.0.0/16 +2 more") && fiveSvg.includes("Net 1"), "diagram counts the extra networks");
+
+    await page.evaluate(() => localStorage.setItem("perimeter.values.v1", JSON.stringify({ cidrs: ["10.9.0.0/16"] })));
+    await page.goto(base + "#azure", { waitUntil: "networkidle0" });
+    await page.reload({ waitUntil: "networkidle0" });
+    const one = await page.$eval("#doc", (doc) => [...doc.querySelectorAll("pre code")].filter((c) => !c.closest("details")).map((c) => c.textContent).join("\n"));
+    assert(one.includes("--ip-addresses 10.9.0.0/16\n"), "space-separated list shrinks to one");
+    assert(/cidrAddress = "10\.9\.0\.0\/16" }\n/.test(one), "last-line pattern used for a single network");
+    assert(!one.includes("cidrAddress = \"198.51.100.7/32\""), "removed networks leave the list");
+
+    await page.click("#values-open");
+    assert.equal(await page.$$eval("#values-fields .field.net", (rows) => rows.length), 1);
+    assert(await page.$eval(".net-remove", (b) => b.disabled), "the last network cannot be removed");
+    await page.click("#values-add-net");
+    await page.type("#val-net-2", "10.9.0.0/16");
+    assert(await page.$eval("#val-net-2-msg", (m) => m.textContent.includes("already")), "duplicates are refused");
+    await page.click("#val-net-2", { clickCount: 3 });
+    await page.type("#val-net-2", "198.51.100.20");
+    await page.click("#values-add-net");
+    await page.type("#val-net-3", "192.0.2.0/24");
+    await page.click('.net-remove[aria-label="Remove network 1"]');
+    await page.click('#values-form button[type="submit"]');
+    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("perimeter.values.v1")).cidrs), ["198.51.100.20/32", "192.0.2.0/24"]);
+
     await page.evaluate(() => localStorage.removeItem("perimeter.values.v1"));
     await page.reload({ waitUntil: "networkidle0" });
     assert(await page.$$eval("figure.diagram img", (images) => images.every((image) => image.getAttribute("src").endsWith(".svg"))));

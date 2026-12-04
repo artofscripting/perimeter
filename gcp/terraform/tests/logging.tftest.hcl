@@ -33,6 +33,49 @@ run "logging_defaults" {
   }
 }
 
+run "secure_ubuntu" {
+  command = plan
+
+  assert {
+    condition     = length(google_compute_instance.ubuntu[0].network_interface[0].access_config) == 0 && google_compute_instance.ubuntu[0].shielded_instance_config[0].enable_secure_boot && google_compute_instance.ubuntu[0].metadata["enable-oslogin"] == "TRUE"
+    error_message = "The Ubuntu VM needs no external IP, Shielded VM and OS Login."
+  }
+  assert {
+    condition     = contains(google_compute_instance.ubuntu[0].tags, "perimeter") && contains(google_dns_record_set.agent_repo[0].rrdatas, "199.36.153.8") && contains(google_compute_firewall.allow_egress_agent_repo[0].destination_ranges, "199.36.153.8/30")
+    error_message = "The VM must carry the workload tag and reach the agent repository through private.googleapis.com only."
+  }
+  assert {
+    condition     = strcontains(google_compute_instance.ubuntu[0].metadata["user-data"], "google-cloud-ops-agent") && strcontains(google_compute_instance.ubuntu[0].metadata["user-data"], "ufw allow proto tcp from 198.51.100.7/32 to any port 22") && !strcontains(google_compute_instance.ubuntu[0].metadata["user-data"], "\r")
+    error_message = "cloud-init must install the Ops Agent and repeat the allowlist in ufw, with LF line endings."
+  }
+  assert {
+    condition     = strcontains(google_logging_project_sink.this.filter, "log_id(\"syslog\")") && strcontains(google_logging_project_sink.this.filter, "log_id(\"ubuntu_security\")") && length(google_project_iam_member.ubuntu) == 2
+    error_message = "Ubuntu logs must route to the log bucket, written by a least-privilege service account."
+  }
+}
+
+run "single_known_network" {
+  command = plan
+  variables {
+    allowlist = ["203.0.113.0/25"]
+  }
+  assert {
+    condition     = length(google_compute_firewall.allow_allowlist.source_ranges) == 1 && !strcontains(google_compute_instance.ubuntu[0].metadata["user-data"], "198.51.100.7/32")
+    error_message = "One known network must be enough, and removed entries must leave the host firewall too."
+  }
+}
+
+run "ubuntu_disabled" {
+  command = plan
+  variables {
+    create_ubuntu = false
+  }
+  assert {
+    condition     = length(google_compute_instance.ubuntu) == 0 && length(google_dns_managed_zone.agent_repo) == 0 && output.ubuntu_instance_name == null
+    error_message = "create_ubuntu = false must remove the VM and its private repository path."
+  }
+}
+
 run "invalid_sampling" {
   command = plan
   variables {

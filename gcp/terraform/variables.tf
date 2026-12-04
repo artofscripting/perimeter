@@ -85,6 +85,24 @@ variable "create_database" {
   default     = false
 }
 
+variable "create_ubuntu" {
+  description = "Create the secure Ubuntu 24.04 VM from section 6b of the guide, with the Ops Agent shipping its logs to the log bucket."
+  type        = bool
+  default     = true
+}
+
+variable "ubuntu_machine_type" {
+  description = "Machine type of the Ubuntu VM."
+  type        = string
+  default     = "e2-small"
+}
+
+variable "ubuntu_zone" {
+  description = "Zone of the Ubuntu VM. Defaults to the region's \"-a\" zone."
+  type        = string
+  default     = null
+}
+
 variable "enforce_org_policies" {
   description = "Set the project-level organization policies from section 6 (no external IPs, no public Cloud SQL, no public buckets). Needs the Organization Policy Administrator role."
   type        = bool

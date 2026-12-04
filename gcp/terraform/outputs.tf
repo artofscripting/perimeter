@@ -33,8 +33,23 @@ output "access_level_name" {
   value       = var.access_policy_id == null ? null : google_access_context_manager_access_level.known_ips[0].name
 }
 
+output "ubuntu_instance_name" {
+  description = "The secure Ubuntu VM. Connect with: gcloud compute ssh <name> --zone <zone> --internal-ip (OS Login)."
+  value       = var.create_ubuntu ? google_compute_instance.ubuntu[0].name : null
+}
+
+output "ubuntu_zone" {
+  description = "Zone of the Ubuntu VM."
+  value       = var.create_ubuntu ? local.ubuntu_zone : null
+}
+
+output "ubuntu_private_ip" {
+  description = "Private address of the Ubuntu VM."
+  value       = var.create_ubuntu ? google_compute_instance.ubuntu[0].network_interface[0].network_ip : null
+}
+
 output "log_bucket_id" {
-  description = "Regional Cloud Logging bucket holding audit, VPC flow, firewall and DNS query logs."
+  description = "Regional Cloud Logging bucket holding audit, VPC flow, firewall, DNS query and Ubuntu VM logs."
   value       = google_logging_project_bucket_config.this.id
 }
 

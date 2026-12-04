@@ -43,6 +43,21 @@ output "conditional_access_policy_id" {
   value       = var.create_conditional_access ? azuread_conditional_access_policy.block_management[0].id : null
 }
 
+output "ubuntu_vm_id" {
+  description = "The secure Ubuntu VM."
+  value       = var.create_ubuntu ? azurerm_linux_virtual_machine.ubuntu[0].id : null
+}
+
+output "ubuntu_private_ip" {
+  description = "Private address of the Ubuntu VM. Reach it over your VPN or ExpressRoute from an allowlisted network."
+  value       = var.create_ubuntu ? azurerm_linux_virtual_machine.ubuntu[0].private_ip_address : null
+}
+
+output "ubuntu_data_collection_rule_id" {
+  description = "Data collection rule sending the VM's syslog to the workspace."
+  value       = local.ship_ubuntu_logs ? azurerm_monitor_data_collection_rule.ubuntu_syslog[0].id : null
+}
+
 output "log_analytics_workspace_id" {
   description = "Private Log Analytics workspace resource ID for additional diagnostic settings."
   value       = var.enable_logging ? azurerm_log_analytics_workspace.this[0].id : null

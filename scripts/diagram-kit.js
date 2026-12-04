@@ -130,7 +130,7 @@ export function render(spec, theme) {
         item.rows.forEach(([key, value, field], i) => {
           const ry = y + 64 + i * 42;
           body += `<rect x="${x + 16}" y="${ry}" width="${w - 32}" height="34" rx="8" fill="${c.row}" stroke="${c.cardStroke}"/>`;
-          body += text(x + 30, ry + 22, key, { size: 12.5, weight: 600, color: c.text });
+          body += text(x + 30, ry + 22, [[key, field && `${field}-label`]], { size: 12.5, weight: 600, color: c.text, max: 52 });
           body += text(x + 86, ry + 22, [[value, field]], { size: 12.5, color: c.text, family: mono, max: w - 114 });
         });
         item.footer.forEach((line, i) => {

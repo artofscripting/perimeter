@@ -207,6 +207,13 @@ aws ec2 modify-managed-prefix-list --prefix-list-id "$ALLOWLIST_ID" \
 Every security group that references `$ALLOWLIST_ID` picks up the change
 automatically — one edit, whole-fleet effect.
 
+The list needs **at least one** entry and holds as many as `--max-entries`
+allows: one office, or an office plus a VPN plus a few admins. When you add or
+remove a network, also update anything that copied the ranges by value: the
+console/API policy in §7 and the Ubuntu host firewall in §7b (`ufw allow` /
+`ufw delete allow`, or re-apply Terraform, which renders both from the same
+variable).
+
 ---
 
 ## 4. Security groups that reference the allowlist (never raw CIDRs)
@@ -549,6 +556,151 @@ and [CloudTrail bucket policies](https://docs.aws.amazon.com/awscloudtrail/lates
 
 ---
 
+## 7b. A secure Ubuntu workload that ships its logs
+
+A workload to prove the design end to end: an **Ubuntu 24.04 LTS** instance in
+the app subnet with **no public IP and no SSH key**. You get a shell through
+**Session Manager**, which runs over the `ssm`, `ssmmessages` and `ec2messages`
+endpoints. Its system logs go to **CloudWatch Logs** through the `logs`
+endpoint. The Terraform module builds it by default (`create_ubuntu`).
+
+What makes it secure:
+
+| Layer    | Setting                                                                          |
+| -------- | -------------------------------------------------------------------------------- |
+| Network  | App subnet, `perimeter-workload-sg`, no public IPv4, no internet route           |
+| Access   | No key pair; Session Manager only, so every session is an IAM decision in CloudTrail |
+| Instance | IMDSv2 required (hop limit 1), encrypted gp3 root volume                        |
+| SSH      | Passwords, keyboard-interactive, root login, agent/TCP/X11 forwarding all off    |
+| Kernel   | Reverse-path filtering, no redirects or source routing, martians logged, `kptr`/`dmesg`/ptrace/BPF restricted |
+| Host     | `ufw` denies inbound except the allowlist on the allowed ports, so the host repeats the perimeter |
+| Identity | Instance role with `AmazonSSMManagedInstanceCore` plus write access to **its own** log group only |
+
+The instance ships `/var/log/auth.log` (SSH and sudo), `syslog`, `kern.log`,
+`ufw.log` (host-firewall drops), `cloud-init-output.log` and the
+unattended-upgrades log to `/perimeter/perimeter/ubuntu`, one stream per
+instance and file. The CloudWatch agent package comes from Amazon's regional S3
+bucket **through the S3 gateway endpoint**, so no internet path is needed.
+
+```bash
+UBUNTU_GROUP=/perimeter/perimeter/ubuntu
+AMI=$(aws ssm get-parameter \
+  --name /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id \
+  --query Parameter.Value --output text)
+
+aws logs create-log-group --log-group-name "$UBUNTU_GROUP"
+aws logs put-retention-policy --log-group-name "$UBUNTU_GROUP" --retention-in-days 30
+
+cat > ec2-trust.json <<'EOF'
+{"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+ "Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}
+EOF
+aws iam create-role --role-name perimeter-ubuntu --assume-role-policy-document file://ec2-trust.json
+aws iam attach-role-policy --role-name perimeter-ubuntu \
+  --policy-arn arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+cat > ubuntu-logs.json <<EOF
+{"Version":"2012-10-17","Statement":[
+ {"Effect":"Allow","Action":["logs:CreateLogStream","logs:DescribeLogStreams","logs:PutLogEvents"],
+  "Resource":["arn:aws:logs:${AWS_DEFAULT_REGION}:${ACCOUNT_ID}:log-group:${UBUNTU_GROUP}","arn:aws:logs:${AWS_DEFAULT_REGION}:${ACCOUNT_ID}:log-group:${UBUNTU_GROUP}:*"]},
+ {"Effect":"Allow","Action":"logs:DescribeLogGroups","Resource":"*"}]}
+EOF
+aws iam put-role-policy --role-name perimeter-ubuntu --policy-name ubuntu-logs \
+  --policy-document file://ubuntu-logs.json
+aws iam create-instance-profile --instance-profile-name perimeter-ubuntu
+aws iam add-role-to-instance-profile --instance-profile-name perimeter-ubuntu --role-name perimeter-ubuntu
+
+cat > ubuntu-cloud-init.yaml <<EOF
+#cloud-config
+ssh_pwauth: false
+disable_root: true
+write_files:
+  - path: /etc/ssh/sshd_config.d/60-perimeter.conf
+    permissions: "0600"
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+      PermitEmptyPasswords no
+      X11Forwarding no
+      AllowAgentForwarding no
+      AllowTcpForwarding no
+      MaxAuthTries 3
+      LoginGraceTime 30
+  - path: /etc/sysctl.d/60-perimeter.conf
+    content: |
+      net.ipv4.conf.all.rp_filter = 1
+      net.ipv4.conf.all.accept_redirects = 0
+      net.ipv6.conf.all.accept_redirects = 0
+      net.ipv4.conf.all.send_redirects = 0
+      net.ipv4.conf.all.accept_source_route = 0
+      net.ipv4.conf.all.log_martians = 1
+      net.ipv4.tcp_syncookies = 1
+      kernel.kptr_restrict = 2
+      kernel.dmesg_restrict = 1
+      kernel.yama.ptrace_scope = 1
+      kernel.unprivileged_bpf_disabled = 1
+      fs.suid_dumpable = 0
+  - path: /etc/perimeter/cloudwatch-agent.json
+    content: |
+      {"agent":{"run_as_user":"root"},"logs":{"logs_collected":{"files":{"collect_list":[
+        {"file_path":"/var/log/auth.log","log_group_name":"$UBUNTU_GROUP","log_stream_name":"{instance_id}/auth.log"},
+        {"file_path":"/var/log/syslog","log_group_name":"$UBUNTU_GROUP","log_stream_name":"{instance_id}/syslog"},
+        {"file_path":"/var/log/kern.log","log_group_name":"$UBUNTU_GROUP","log_stream_name":"{instance_id}/kern.log"},
+        {"file_path":"/var/log/ufw.log","log_group_name":"$UBUNTU_GROUP","log_stream_name":"{instance_id}/ufw.log"},
+        {"file_path":"/var/log/cloud-init-output.log","log_group_name":"$UBUNTU_GROUP","log_stream_name":"{instance_id}/cloud-init-output.log"},
+        {"file_path":"/var/log/unattended-upgrades/unattended-upgrades.log","log_group_name":"$UBUNTU_GROUP","log_stream_name":"{instance_id}/unattended-upgrades.log"}]}}}}
+runcmd:
+  - sysctl --system
+  - systemctl try-restart ssh
+  - ufw default deny incoming
+  - ufw logging low
+  # One line per known network and port; keep these in step with the allowlist.
+  - ufw allow proto tcp from 203.0.113.0/24 to any port 22
+  - ufw allow proto tcp from 198.51.100.7/32 to any port 22
+  - ufw allow proto tcp from 192.0.2.10/32 to any port 22
+  - ufw --force enable
+  - curl -fsSL --retry 10 -o /tmp/cwagent.deb https://amazoncloudwatch-agent-${AWS_DEFAULT_REGION}.s3.${AWS_DEFAULT_REGION}.amazonaws.com/ubuntu/amd64/latest/amazon-cloudwatch-agent.deb
+  - dpkg -i -E /tmp/cwagent.deb
+  - /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -s -c file:/etc/perimeter/cloudwatch-agent.json
+EOF
+
+UBUNTU_ID=$(aws ec2 run-instances --image-id "$AMI" --instance-type t3.micro \
+  --subnet-id "$APP_SUBNET" --security-group-ids "$WORKLOAD_SG" \
+  --no-associate-public-ip-address \
+  --iam-instance-profile Name=perimeter-ubuntu \
+  --metadata-options HttpTokens=required,HttpPutResponseHopLimit=1,HttpEndpoint=enabled \
+  --block-device-mappings 'DeviceName=/dev/sda1,Ebs={VolumeType=gp3,VolumeSize=16,Encrypted=true}' \
+  --user-data file://ubuntu-cloud-init.yaml \
+  --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=perimeter-ubuntu}]' \
+  --query 'Instances[0].InstanceId' --output text)
+```
+
+Check it is managed, hardened and logging (allow a few minutes for cloud-init):
+
+```bash
+aws ssm describe-instance-information --filters Key=InstanceIds,Values="$UBUNTU_ID" \
+  --query 'InstanceInformationList[].PingStatus'          # expect Online
+aws ssm start-session --target "$UBUNTU_ID"               # shell with no key, no public IP
+#   sudo sshd -T | grep -E 'passwordauth|permitrootlogin'  -> no / no
+#   sudo ufw status verbose                                -> deny (incoming)
+#   systemctl is-active amazon-cloudwatch-agent            -> active
+aws logs describe-log-streams --log-group-name "$UBUNTU_GROUP" \
+  --query 'logStreams[].logStreamName'                    # <instance-id>/auth.log, ...
+aws logs filter-log-events --log-group-name "$UBUNTU_GROUP" \
+  --log-stream-name-prefix "$UBUNTU_ID/auth.log" --limit 5  # your session's sudo lines
+```
+
+> **Patching with no internet.** The instance cannot reach the Ubuntu mirrors,
+> so `unattended-upgrades` and `apt` have nothing to fetch. Either **replace the
+> instance** from the latest Canonical AMI on a schedule (the SSM parameter above
+> always points at it; with Terraform, `terraform apply -replace=aws_instance.ubuntu[0]`),
+> or give the VPC a private package mirror or an allowlisted proxy and point apt
+> at it. Packages such as `auditd` and `fail2ban` need the same mirror. Session
+> Manager can also record session transcripts to CloudWatch Logs: set that in
+> **Systems Manager ▸ Session Manager ▸ Preferences**.
+
+---
+
 ## 8. Verify the perimeter
 
 ```bash
@@ -585,7 +737,9 @@ route tables → subnets → security groups → prefix list → VPC. Interface 
 bill hourly, so remove them first if pausing.
 
 Before deleting the VPC, export any audit evidence you must keep and remove its
-flow log (`aws ec2 delete-flow-logs --flow-log-ids <flow-log-id>`). Remove the trail
+flow log (`aws ec2 delete-flow-logs --flow-log-ids <flow-log-id>`). Terminate the
+Ubuntu instance (`aws ec2 terminate-instances --instance-ids "$UBUNTU_ID"`) and
+remove its instance profile and role. Remove the trail
 with `aws cloudtrail delete-trail --name perimeter-audit`, then delete the
 delivery role/policy and CloudWatch group only after the retention decision.
 The Terraform audit bucket deliberately has `force_destroy = false`: a destroy
@@ -717,6 +871,27 @@ region — VPC resources are regional, so pick it before you start.
    Confirm logging is on and fresh objects arrive. Keep reader IAM permissions
    separate from logging administration.
 
+### K. The secure Ubuntu instance in the console
+
+1. **CloudWatch ▸ Log groups ▸ Create** → `/perimeter/perimeter/ubuntu`,
+   retention **30 days**.
+2. **IAM ▸ Roles ▸ Create role** → trusted entity **AWS service ▸ EC2** → attach
+   `AmazonSSMManagedInstanceCore` → name `perimeter-ubuntu`. Open the role ▸
+   **Add permissions ▸ Create inline policy ▸ JSON** → paste `ubuntu-logs.json`
+   from §7b (write access to that one log group).
+3. **EC2 ▸ Launch instance** → name `perimeter-ubuntu`; **Ubuntu Server 24.04
+   LTS** (Canonical); `t3.micro`; **Key pair: Proceed without a key pair**.
+   **Network settings ▸ Edit**: VPC `perimeter-vpc`, subnet `perimeter-app`,
+   **Auto-assign public IP: Disable**, existing security group
+   `perimeter-workload-sg`. **Storage**: gp3, **Encrypted**.
+4. **Advanced details**: IAM instance profile `perimeter-ubuntu`; **Metadata
+   version: V2 only (token required)**, hop limit `1`; **User data**: paste the
+   `ubuntu-cloud-init.yaml` from §7b with your region, log group and ranges typed
+   in → **Launch instance**.
+5. After a few minutes: **Systems Manager ▸ Fleet Manager** shows it **Online**;
+   **Session Manager ▸ Start session** opens a shell; **CloudWatch ▸ Log groups ▸
+   /perimeter/perimeter/ubuntu** has an `auth.log` stream per instance.
+
 ---
 
 ## Build it with Terraform
@@ -743,6 +918,11 @@ allowlist = [
 ]
 ```
 
+The list takes **one network or more**. To admit a network, add a line; to
+remove one, delete its line; then `terraform plan` and `terraform apply`. The
+prefix list, the console/API policy and the Ubuntu host firewall all change
+together. An empty list or a `/0` entry is refused at plan time.
+
 | Part of this guide                  | In the module                                                                |
 | ----------------------------------- | ---------------------------------------------------------------------------- |
 | §1–§2 VPC, subnets, routing         | Yes. Private subnets in two AZs, with no internet gateway                     |
@@ -752,6 +932,7 @@ allowlist = [
 | §7 Guardrails                       | The default security group is emptied. SCPs and Config rules stay manual      |
 | §7 Console and API                  | The policy is created but **not attached**, because attaching it can lock you out |
 | §7a Logging                         | On by default: VPC Flow Logs, delivery IAM, encrypted/versioned S3 and multi-region CloudTrail |
+| §7b Secure Ubuntu                   | On by default (`create_ubuntu`): hardened Ubuntu 24.04, Session Manager, logs to CloudWatch |
 | Public ingress subnet and ALB       | No. The module builds the VPN-only variant                                    |
 
 **Files**
@@ -760,6 +941,7 @@ allowlist = [
 - [`variables.tf`](terraform/variables.tf): every input, starting with the allowlist
 - [`main.tf`](terraform/main.tf): the network, allowlist, endpoints and database
 - [`logging.tf`](terraform/logging.tf): log destinations, retention and delivery permissions
+- [`ubuntu.tf`](terraform/ubuntu.tf): the secure Ubuntu instance, its cloud-init hardening and log shipping
 - [`outputs.tf`](terraform/outputs.tf): IDs and addresses for your own workloads
 - [`terraform.tfvars.example`](terraform/terraform.tfvars.example): a starting point for your values
 
@@ -770,7 +952,8 @@ allowlist = [
 
 Run `terraform test` with Terraform **1.7+** for the tests in
 [`tests/logging.tftest.hcl`](terraform/tests/logging.tftest.hcl). They use mock
-providers, check defaults/disabled logging/invalid retention, and create no
+providers, check defaults/disabled logging/invalid retention, the Ubuntu
+instance's hardening and log wiring, and a one-network allowlist, and create no
 cloud resources. They do not prove live log delivery or real IAM permissions.
 
 ---
@@ -788,6 +971,7 @@ you pay for is each private door you open.
 | Site-to-Site VPN connection              | $0.05/hour                    | $36.50          |
 | RDS `db.t3.micro` PostgreSQL with 20 GB  | $0.018/hour + $0.115/GB-month | $15.44          |
 | Secrets Manager secret (the DB password) | $0.40/month                   | $0.40           |
+| Ubuntu `t3.micro` with 16 GB gp3 (§7b)   | $0.0104/hour + $0.08/GB-month | $8.87           |
 | VPC Flow Logs / CloudWatch Logs          | Log ingestion and retained GB; querying is extra | By usage |
 | CloudTrail management trail / S3 archive | First management-event copy has no trail delivery charge; extra copies and S3 storage/requests bill | By usage |
 
@@ -887,6 +1071,7 @@ preference:
 - [ ] RDS `--no-publicly-accessible`, in private subnets.
 - [ ] Default SG emptied; SCP/Config rules forbid public exposure.
 - [ ] VPC Flow Logs deliver accepted/rejected traffic; CloudTrail management events reach the private, encrypted archive with retention configured.
+- [ ] The Ubuntu instance has no public IP or key pair, requires IMDSv2, is Online in Session Manager, and its `auth.log` stream arrives in `/perimeter/perimeter/ubuntu`.
 - [ ] Log readers are authorized separately from administrators; retained audit evidence is preserved before teardown.
 - [ ] Console and API calls are denied outside the allowlist and the VPC (SCP or IAM deny), with a tested break-glass role.
 - [ ] The way back in is tested: a second allowlisted range, Session Manager, and the break-glass role.

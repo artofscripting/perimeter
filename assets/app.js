@@ -214,6 +214,18 @@
      for its box (data-max) is squeezed to fit. On any failure the generated
      image stays as it is. */
   var diagramSources = {};
+  /* The diagrams have three network rows (cidr1..cidr3, each with a -label).
+     A shorter list leaves rows unused; a longer one counts the rest on the
+     third row. */
+  function diagramValue(field) {
+    var m = /^cidr([1-3])(-label)?$/.exec(field);
+    if (!m) return values[field];
+    var list = values.cidrs, i = Number(m[1]) - 1;
+    if (!list) return null;
+    if (m[2]) return i < list.length ? "Net " + (i + 1) : "\u2014";
+    if (i >= list.length) return "not used";
+    return i === 2 && list.length > 3 ? list[2] + " +" + (list.length - 3) + " more" : list[i];
+  }
   function personalizeDiagram(img) {
     var url = img.dataset.src || img.getAttribute("src");
     var wanted = JSON.stringify(values);
@@ -235,7 +247,7 @@
       var doc = new DOMParser().parseFromString(source, "image/svg+xml"), changed = false;
       if (doc.querySelector("parsererror")) return;
       doc.querySelectorAll("[data-field]").forEach(function (el) {
-        var mine = values[el.getAttribute("data-field")];
+        var mine = diagramValue(el.getAttribute("data-field"));
         if (mine) { el.textContent = mine; changed = true; }
       });
       if (!changed) { if (img.getAttribute("src") !== url) img.src = url; return; }
@@ -432,13 +444,13 @@
 
   /* rules: each pattern has one leading group (the context to keep) followed
      by the guide's example, which is what gets replaced. */
+  /* The known networks are a list of one or more. The guides show three
+     examples; see applyNetworks for how a longer or shorter list is written. */
+  var NETS = { key: "cidrs", list: true, group: "Known networks (the allowlist)", label: "Network",
+    examples: ["203.0.113.0/24", "198.51.100.7/32", "192.0.2.10/32"], labels: ["HQ office", "Corp VPN egress", "On-call admin"],
+    check: checkCidr, max: 50 };
   var FIELDS = [
-    { key: "cidr1", group: "Known networks (the allowlist)", label: "Office or HQ range", example: "203.0.113.0/24",
-      check: checkCidr, rules: [/(^|[^\d.])203\.0\.113\.0\/24(?!\d)/g] },
-    { key: "cidr2", group: "Known networks (the allowlist)", label: "VPN egress", example: "198.51.100.7/32",
-      check: checkCidr, rules: [/(^|[^\d.])198\.51\.100\.7\/32(?!\d)/g] },
-    { key: "cidr3", group: "Known networks (the allowlist)", label: "Admin address", example: "192.0.2.10/32",
-      check: checkCidr, rules: [/(^|[^\d.])192\.0\.2\.10\/32(?!\d)/g] },
+    NETS,
     { key: "host", group: "Public app (edge guides)", label: "Public hostname", example: "app.example.com",
       check: function (raw) {
         var v = raw.toLowerCase();
@@ -461,16 +473,33 @@
   ];
 
   /* Only values that still pass their own check are used, so a hand-edited
-     store cannot put arbitrary text into the page. */
+     store cannot put arbitrary text into the page. A store from before the
+     list (cidr1..cidr3, empty meaning "keep the example") is read as a list. */
+  function cleanNetworks(list) {
+    var out = [];
+    list.forEach(function (raw) {
+      if (typeof raw !== "string" || !raw || out.length >= NETS.max) return;
+      var r = checkCidr(raw.trim());
+      if (r.value && out.indexOf(r.value) < 0) out.push(r.value);
+    });
+    return out.join() === NETS.examples.join() ? [] : out;
+  }
   function loadValues() {
     var out = {}, raw = {};
     try { raw = JSON.parse(localStorage.getItem(STORE_KEY) || "{}") || {}; } catch (e) { raw = {}; }
+    var nets = Array.isArray(raw.cidrs) ? raw.cidrs
+      : (raw.cidr1 || raw.cidr2 || raw.cidr3) ? NETS.examples.map(function (ex, i) { return raw["cidr" + (i + 1)] || ex; }) : [];
+    nets = cleanNetworks(nets);
+    if (nets.length) out.cidrs = nets;
     FIELDS.forEach(function (f) {
-      if (typeof raw[f.key] !== "string" || !raw[f.key]) return;
+      if (f.list || typeof raw[f.key] !== "string" || !raw[f.key]) return;
       var r = f.check(raw[f.key]);
       if (r.value && r.value !== f.example) out[f.key] = r.value;
     });
     return out;
+  }
+  function valueCount() {
+    return Object.keys(values).reduce(function (n, k) { return n + (Array.isArray(values[k]) ? values[k].length : 1); }, 0);
   }
   function saveValues() {
     try {
@@ -484,6 +513,41 @@
      marker characters. Runs before highlighting, when each code element still
      holds plain text. The text diagrams are left alone: different lengths
      would break the drawing. */
+  function reEscape(s) { return s.replace(/[.*+?^${}()|[\]\\\/]/g, "\\$&"); }
+  var EX = NETS.examples.map(reEscape), NOT_IN = "(^|[^\\d.\\uE000-\\uE0FF])";
+  // the three examples on three consecutive lines (an hcl list, ufw rules, a JSON array...)
+  var NET_LINES = new RegExp("^([^\\n]*?)" + EX[0] + "(?!\\d)([^\\n]*)\\n([^\\n]*?)" + EX[1] +
+    "(?!\\d)([^\\n]*)\\n([^\\n]*?)" + EX[2] + "(?!\\d)([^\\n]*)$", "gm");
+  // the three examples in one list on one line, comma- or space-separated
+  var NET_SEQ = new RegExp(NOT_IN + EX[0] + "(,[ ]?|[ \\t]+)" + EX[1] + "(?:\\2)" + EX[2] + "(?!\\d)", "g");
+  var NET_ONE = EX.map(function (e) { return new RegExp(NOT_IN + e + "(?!\\d)", "g"); });
+  var NET_LABELS = new RegExp(NETS.labels.map(reEscape).join("|"), "g");
+
+  /* Where the guide writes the whole allowlist (three lines, or one list), the
+     reader's list replaces it, however long: the first line is the pattern for
+     the first network, the last line for the last, the middle line for the
+     rest. Anywhere else, example n becomes network n, and an example with no
+     network of the reader's to stand for stays as it is. */
+  function applyNetworks(text, list, open) {
+    function put(v) { return open + v + MARK_END; }
+    text = text.replace(NET_LINES, function (m, p0, s0, p1, s1, p2, s2) {
+      var t = [[p0, s0], [p1, s1], [p2, s2]];
+      return list.map(function (v, j) {
+        var k = j === list.length - 1 ? 2 : Math.min(j, 1);
+        var fix = function (s) { return k === j ? s : s.replace(NET_LABELS, "Known network " + (j + 1)); };
+        return fix(t[k][0]) + put(v) + fix(t[k][1]);
+      }).join("\n");
+    });
+    NET_SEQ.lastIndex = 0;
+    text = text.replace(NET_SEQ, function (m, pre, sep) { return pre + list.map(put).join(sep); });
+    NET_ONE.forEach(function (re, i) {
+      if (i >= list.length) return;
+      re.lastIndex = 0;
+      text = text.replace(re, function (m, pre) { return pre + put(list[i]); });
+    });
+    return text;
+  }
+
   function applyValues(root) {
     var active = FIELDS.filter(function (f) { return values[f.key]; });
     if (!active.length) return;
@@ -496,6 +560,7 @@
         var before = t.nodeValue, text = before;
         active.forEach(function (f) {
           var open = String.fromCharCode(MARK_BASE + FIELDS.indexOf(f));
+          if (f.list) { text = applyNetworks(text, values[f.key], open); return; }
           var put = open + values[f.key] + MARK_END;
           if (f.exact && inline && text === f.example) { text = put; return; }
           f.rules.forEach(function (re) {
@@ -522,7 +587,8 @@
         if (f) {
           var span = document.createElement("span");
           span.className = "val";
-          span.title = "Your value. The guide's example is " + f.example;
+          span.title = f.list ? "One of your known networks. The guide's examples are " + f.examples.join(", ")
+            : "Your value. The guide's example is " + f.example;
           span.textContent = m[2];
           frag.appendChild(span);
         } else if (part) {
@@ -548,7 +614,7 @@
   }
 
   function showValuesState() {
-    var count = Object.keys(values).length;
+    var count = valueCount();
     var badge = document.getElementById("values-badge"), note = document.getElementById("values-note");
     badge.hidden = !count; badge.textContent = count ? String(count) : "";
     note.hidden = !count;
@@ -562,10 +628,21 @@
 
   function initValues() {
     var dialog = document.getElementById("values-dialog"), form = document.getElementById("values-form");
-    var holder = document.getElementById("values-fields"), groups = {}, rows = [];
+    var holder = document.getElementById("values-fields"), groups = {}, rows = [], nets = [], netBox, addBtn;
     if (!dialog || !dialog.showModal) {            // very old browser: hide the feature rather than half-work
       document.getElementById("values-open").hidden = true;
       return;
+    }
+    function makeRow(id, labelText, placeholder) {
+      var row = document.createElement("div"), label = document.createElement("label");
+      var input = document.createElement("input"), msg = document.createElement("p");
+      row.className = "field"; msg.className = "msg"; msg.id = id + "-msg";
+      label.htmlFor = id; label.textContent = labelText;
+      input.id = id; input.type = "text"; input.placeholder = placeholder;
+      input.autocomplete = "off"; input.spellcheck = false;
+      input.setAttribute("autocapitalize", "none"); input.setAttribute("aria-describedby", msg.id);
+      row.appendChild(label); row.appendChild(input); row.appendChild(msg);
+      return { input: input, msg: msg, row: row, label: label };
     }
     FIELDS.forEach(function (f) {
       var set = groups[f.group];
@@ -576,40 +653,94 @@
         set.appendChild(legend);
         holder.appendChild(set);
       }
-      var row = document.createElement("div"), label = document.createElement("label");
-      var input = document.createElement("input"), msg = document.createElement("p");
-      var id = "val-" + f.key;
-      row.className = "field"; msg.className = "msg"; msg.id = id + "-msg";
-      label.htmlFor = id; label.textContent = f.label;
-      input.id = id; input.name = f.key; input.type = "text"; input.placeholder = f.example;
-      input.autocomplete = "off"; input.spellcheck = false;
-      input.setAttribute("autocapitalize", "none"); input.setAttribute("aria-describedby", msg.id);
-      row.appendChild(label); row.appendChild(input); row.appendChild(msg);
-      set.appendChild(row);
-      var entry = { f: f, input: input, msg: msg, row: row };
+      if (f.list) {
+        var hint = document.createElement("p");
+        hint.className = "hint"; hint.id = "val-nets-hint";
+        hint.textContent = "One row per network you trust: an IP address or a CIDR range. Add network adds a row; " +
+          "\u00d7 removes one, and at least one must stay. The guides' three example ranges are replaced by your list, " +
+          "however many entries it has.";
+        netBox = document.createElement("div"); netBox.className = "nets";
+        addBtn = document.createElement("button");
+        addBtn.type = "button"; addBtn.className = "btn small add-net"; addBtn.id = "values-add-net";
+        addBtn.textContent = "+ Add network";
+        addBtn.addEventListener("click", function () { addNet("").input.focus(); });
+        set.appendChild(hint); set.appendChild(netBox); set.appendChild(addBtn);
+        return;
+      }
+      var entry = makeRow("val-" + f.key, f.label, f.example);
+      entry.f = f; entry.input.name = f.key;
+      set.appendChild(entry.row);
       rows.push(entry);
-      input.addEventListener("input", function () { judge(entry); });
+      entry.input.addEventListener("input", function () { judge(entry); });
     });
 
+    function addNet(value) {
+      var entry = makeRow("", "", "");
+      var remove = document.createElement("button");
+      remove.type = "button"; remove.className = "x net-remove"; remove.textContent = "\u00d7";
+      entry.row.classList.add("net"); entry.row.insertBefore(remove, entry.msg);
+      entry.remove = remove; entry.f = NETS; entry.input.value = value;
+      remove.addEventListener("click", function () {
+        var at = nets.indexOf(entry);
+        if (nets.length < 2 || at < 0) return;
+        nets.splice(at, 1); entry.row.remove(); renumber();
+        nets[Math.min(at, nets.length - 1)].input.focus();
+      });
+      entry.input.addEventListener("input", judgeNets);
+      nets.push(entry); netBox.appendChild(entry.row); renumber();
+      return entry;
+    }
+    function renumber() {
+      nets.forEach(function (entry, i) {
+        var id = "val-net-" + (i + 1);
+        entry.input.id = id; entry.input.name = id; entry.label.htmlFor = id;
+        entry.msg.id = id + "-msg";
+        entry.input.setAttribute("aria-describedby", entry.msg.id + " val-nets-hint");
+        entry.label.textContent = "Network " + (i + 1);
+        entry.input.placeholder = NETS.examples[i] || "10.20.0.0/16";
+        entry.remove.setAttribute("aria-label", "Remove network " + (i + 1));
+        entry.remove.disabled = nets.length < 2;
+      });
+      addBtn.disabled = nets.length >= NETS.max;
+    }
+
+    function showResult(entry, error, note) {
+      entry.row.classList.toggle("bad", !!error);
+      if (error) entry.input.setAttribute("aria-invalid", "true"); else entry.input.removeAttribute("aria-invalid");
+      entry.msg.textContent = error || note || "";
+    }
     /* returns the value to store ("" for the example), or null when invalid */
     function judge(entry) {
       var raw = entry.input.value.trim();
-      entry.row.classList.remove("bad");
-      entry.input.removeAttribute("aria-invalid");
-      entry.msg.textContent = "";
+      showResult(entry);
       if (!raw) return "";
       var r = entry.f.check(raw);
-      if (r.error) {
-        entry.row.classList.add("bad");
-        entry.input.setAttribute("aria-invalid", "true");
-        entry.msg.textContent = r.error;
-        return null;
-      }
-      entry.msg.textContent = r.note || "";
+      if (r.error) { showResult(entry, r.error); return null; }
+      showResult(entry, null, r.note);
       return r.value === entry.f.example ? "" : r.value;
+    }
+    /* returns the list to store ([] for the examples), or null when a row is invalid */
+    function judgeNets() {
+      var list = [], bad = false;
+      nets.forEach(function (entry) {
+        var raw = entry.input.value.trim();
+        showResult(entry);
+        if (!raw) return;
+        var r = checkCidr(raw);
+        if (r.error) { showResult(entry, r.error); bad = true; return; }
+        if (list.indexOf(r.value) >= 0) { showResult(entry, r.value + " is already in the list."); bad = true; return; }
+        showResult(entry, null, r.note);
+        list.push(r.value);
+      });
+      if (bad) return null;
+      return list.join() === NETS.examples.join() ? [] : list;
     }
     function fill() {
       rows.forEach(function (entry) { entry.input.value = values[entry.f.key] || ""; judge(entry); });
+      nets.slice().forEach(function (entry) { entry.row.remove(); });
+      nets = [];
+      (values.cidrs || NETS.examples).forEach(function (v) { addNet(v); });
+      judgeNets();
     }
     function openDialog() { fill(); dialog.showModal(); }
     function clearValues() { values = {}; saveValues(); showValuesState(); repaintInPlace(); }
@@ -617,6 +748,9 @@
     form.addEventListener("submit", function (e) {
       e.preventDefault();
       var next = {}, firstBad = null;
+      var list = judgeNets();
+      if (list === null) firstBad = nets.filter(function (entry) { return entry.row.classList.contains("bad"); })[0].input;
+      else if (list.length) next.cidrs = list;
       rows.forEach(function (entry) {
         var v = judge(entry);
         if (v === null) { firstBad = firstBad || entry.input; return; }

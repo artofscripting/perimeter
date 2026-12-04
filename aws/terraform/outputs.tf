@@ -48,6 +48,21 @@ output "database_secret_arn" {
   value       = var.create_database ? aws_db_instance.this[0].master_user_secret[0].secret_arn : null
 }
 
+output "ubuntu_instance_id" {
+  description = "The secure Ubuntu instance. Connect with: aws ssm start-session --target <id>."
+  value       = var.create_ubuntu ? aws_instance.ubuntu[0].id : null
+}
+
+output "ubuntu_private_ip" {
+  description = "Private address of the Ubuntu instance."
+  value       = var.create_ubuntu ? aws_instance.ubuntu[0].private_ip : null
+}
+
+output "ubuntu_log_group_name" {
+  description = "CloudWatch log group holding the Ubuntu instance's auth, syslog, kernel, firewall and update logs."
+  value       = local.ship_ubuntu_logs ? aws_cloudwatch_log_group.ubuntu[0].name : null
+}
+
 output "flow_log_group_name" {
   description = "CloudWatch log group for accepted and rejected VPC traffic."
   value       = var.enable_logging ? aws_cloudwatch_log_group.flow[0].name : null

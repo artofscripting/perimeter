@@ -265,13 +265,23 @@ dialog.values input:focus { outline: 2px solid var(--accent); outline-offset: 1p
 dialog.values .msg { grid-column: 2; margin: 4px 0 0; min-height: 0; font-size: .8rem; color: var(--muted); }
 dialog.values .field.bad input { border-color: var(--danger); }
 dialog.values .field.bad .msg { color: var(--danger); }
+dialog.values .hint { margin: 6px 0 2px; font-size: .84rem; color: var(--muted); }
+dialog.values .field.net { grid-template-columns: 150px 1fr auto; }
+dialog.values .net-remove { width: 34px; height: 34px; border: 1px solid var(--border); border-radius: 8px; font-size: 1.3rem; }
+dialog.values .net-remove:hover:not(:disabled) { color: var(--danger); border-color: var(--danger); }
+dialog.values .net-remove:disabled { opacity: .35; cursor: not-allowed; }
+dialog.values .add-net { margin-top: 12px; }
+.btn.small { padding: 6px 14px; font-size: .88rem; }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
 dialog.values footer { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap; margin-top: 18px; }
 .btn { font: inherit; font-weight: 700; cursor: pointer; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 999px; padding: 9px 18px; }
 .btn:hover { border-color: var(--accent); }
 .btn.primary { color: var(--bg); background: var(--heading); border-color: var(--heading); }
 @media (max-width: 520px) {
   dialog.values .field { grid-template-columns: 1fr; row-gap: 4px; }
-  dialog.values .msg { grid-column: 1; }
+  dialog.values .field.net { grid-template-columns: 1fr auto; }
+  dialog.values .field.net label { grid-column: 1 / -1; }
+  dialog.values .msg { grid-column: 1 / -1; }
   .tools { margin-left: 0; }
 }
 

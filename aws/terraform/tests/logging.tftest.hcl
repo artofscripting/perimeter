@@ -11,6 +11,56 @@ mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
     defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
   }
+  mock_data "aws_ssm_parameter" {
+    defaults = { value = "ami-0123456789abcdef0" }
+  }
+}
+
+run "secure_ubuntu" {
+  command = plan
+
+  assert {
+    condition     = !aws_instance.ubuntu[0].associate_public_ip_address && aws_instance.ubuntu[0].metadata_options[0].http_tokens == "required" && aws_instance.ubuntu[0].root_block_device[0].encrypted
+    error_message = "The Ubuntu instance needs no public address, IMDSv2 only and an encrypted disk."
+  }
+  assert {
+    condition     = aws_cloudwatch_log_group.ubuntu[0].name == "/perimeter/perimeter/ubuntu" && aws_cloudwatch_log_group.ubuntu[0].retention_in_days == 30
+    error_message = "Ubuntu logs need their own log group with retention."
+  }
+  assert {
+    condition     = strcontains(aws_instance.ubuntu[0].user_data, "PasswordAuthentication no") && strcontains(aws_instance.ubuntu[0].user_data, "ufw allow proto tcp from 198.51.100.7/32 to any port 22") && strcontains(aws_instance.ubuntu[0].user_data, "amazon-cloudwatch-agent-ctl")
+    error_message = "cloud-init must harden SSH, repeat the allowlist in ufw and start the CloudWatch agent."
+  }
+  assert {
+    condition     = strcontains(aws_instance.ubuntu[0].user_data, "/var/log/auth.log") && strcontains(aws_instance.ubuntu[0].user_data, "/perimeter/perimeter/ubuntu")
+    error_message = "The agent must ship auth.log to the Ubuntu log group."
+  }
+  assert {
+    condition     = !strcontains(aws_instance.ubuntu[0].user_data, "\r")
+    error_message = "cloud-init files must use LF line endings."
+  }
+}
+
+run "single_known_network" {
+  command = plan
+  variables {
+    allowlist = [{ cidr = "203.0.113.0/25", description = "Only office" }]
+  }
+  assert {
+    condition     = length(aws_ec2_managed_prefix_list.allowlist.entry) == 1 && !strcontains(aws_instance.ubuntu[0].user_data, "198.51.100.7/32")
+    error_message = "One known network must be enough, and removed entries must leave the host firewall too."
+  }
+}
+
+run "ubuntu_disabled" {
+  command = plan
+  variables {
+    create_ubuntu = false
+  }
+  assert {
+    condition     = length(aws_instance.ubuntu) == 0 && length(aws_cloudwatch_log_group.ubuntu) == 0 && output.ubuntu_instance_id == null
+    error_message = "create_ubuntu = false must remove the instance and its log group."
+  }
 }
 
 run "logging_defaults" {
@@ -44,7 +94,7 @@ run "logging_disabled" {
     enable_logging = false
   }
   assert {
-    condition     = length(aws_flow_log.this) == 0 && length(aws_cloudtrail.this) == 0 && length(aws_s3_bucket.audit) == 0 && output.audit_bucket_name == null
+    condition     = length(aws_flow_log.this) == 0 && length(aws_cloudtrail.this) == 0 && length(aws_s3_bucket.audit) == 0 && output.audit_bucket_name == null && length(aws_cloudwatch_log_group.ubuntu) == 0 && length(aws_instance.ubuntu) == 1
     error_message = "Disabling logging must remove only logging resources and return null outputs."
   }
 }

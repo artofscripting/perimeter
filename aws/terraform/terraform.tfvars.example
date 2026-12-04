@@ -5,7 +5,13 @@ region = "us-east-1"
 enable_logging     = true
 log_retention_days = 30
 
-# The known networks. This is the only place the allowlist is defined.
+# The secure Ubuntu instance (section 7b). Set to false to skip it.
+create_ubuntu        = true
+ubuntu_instance_type = "t3.micro"
+
+# The known networks: one entry or more. This is the only place the allowlist
+# is defined. Add a line to admit a network, delete its line to remove it, then
+# run terraform apply.
 allowlist = [
   { cidr = "203.0.113.0/24", description = "HQ office" },
   { cidr = "198.51.100.7/32", description = "Corp VPN egress" },

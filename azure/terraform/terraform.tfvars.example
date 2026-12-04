@@ -11,7 +11,15 @@ log_retention_days = 30
 # network_watcher_name                = "NetworkWatcher_eastus"
 # network_watcher_resource_group_name = "NetworkWatcherRG"
 
-# The known networks. This is the only place the allowlist is defined.
+# The secure Ubuntu VM (section 6b). Paste your SSH public key, or set
+# create_ubuntu = false to skip the VM.
+create_ubuntu               = true
+ubuntu_vm_size              = "Standard_B2s"
+ubuntu_admin_ssh_public_key = "ssh-ed25519 AAAA... you@example.com"
+
+# The known networks: one entry or more. This is the only place the allowlist
+# is defined. Add a line to admit a network, delete its line to remove it, then
+# run terraform apply.
 allowlist = [
   "203.0.113.0/24",  # HQ office
   "198.51.100.7/32", # Corp VPN egress

@@ -139,6 +139,15 @@ az network ip-group update -g $RG -n ipg-perimeter-allowlist \
   --ip-addresses 203.0.113.0/24 198.51.100.7/32 203.0.113.64/26
 ```
 
+The group needs **at least one** range and takes as many as you need: one
+office, or an office plus a VPN plus a few admins. To **add** a network, list
+the current ranges plus the new one; to **remove** one, list the ranges without
+it. Then refresh everything that copies the ranges by value: the NSG rule in
+§3 (re-run its `ALLOW=` line and the three `allow-*` rules), the Conditional Access named
+location in §6, and the Ubuntu host firewall in §6b (`ufw allow` /
+`ufw delete allow`). With Terraform, editing the one variable updates all of
+them.
+
 > IP Groups are referenced directly by **Azure Firewall** rules. NSG rules take
 > an array of prefixes via `--source-address-prefixes`; to keep a single source
 > of truth, drive both from the same list (e.g. a variable in your IaC, or read
@@ -511,6 +520,139 @@ and [private Azure Monitor access](https://learn.microsoft.com/en-us/azure/azure
 
 ---
 
+## 6b. A secure Ubuntu workload that ships its logs
+
+A workload to prove the design end to end: an **Ubuntu 24.04 LTS** VM in
+`snet-app` with **no public IP** and key-only SSH, reached over your VPN or
+ExpressRoute from an allowlisted network. The **Azure Monitor Agent** sends its
+syslog to the private workspace from §6a **through the Private Link scope**:
+nothing leaves the VNet. The Terraform module builds it by default
+(`create_ubuntu`; give it `ubuntu_admin_ssh_public_key`).
+
+What makes it secure:
+
+| Layer    | Setting                                                                          |
+| -------- | -------------------------------------------------------------------------------- |
+| Network  | `snet-app` behind `nsg-app`, no public IP, default outbound access off          |
+| VM       | **Trusted Launch**: Secure Boot and vTPM; system-assigned identity for the agent |
+| SSH      | Key only. Passwords, keyboard-interactive, root login, agent/TCP/X11 forwarding all off |
+| Kernel   | Reverse-path filtering, no redirects or source routing, martians logged, `kptr`/`dmesg`/ptrace/BPF restricted |
+| Host     | `ufw` denies inbound except the allowlist on the allowed ports, so the host repeats the NSG |
+| Logs     | `auth`, `authpriv`, `cron`, `daemon`, `kern`, `syslog`, `user` at Info and above → `Syslog` table |
+
+The agent reads its configuration from a **data collection endpoint**. Because
+the workspace accepts private ingestion only, that endpoint must also join
+`ampls-perimeter`, or the agent never learns what to collect. VM extensions are
+delivered by the Azure host, so installing the agent needs no internet path.
+
+```bash
+VM_NAME=vm-perimeter-ubuntu
+DCE_ID=$(az monitor data-collection endpoint create -g $RG -n dce-perimeter \
+  -l $LOCATION --kind Linux --public-network-access Disabled --query id -o tsv)
+az monitor private-link-scope scoped-resource create -g $RG \
+  --scope-name ampls-perimeter --name data-collection-endpoint --linked-resource "$DCE_ID"
+
+cat > dcr.json <<EOF
+{"location":"$LOCATION","kind":"Linux","properties":{
+ "dataCollectionEndpointId":"$DCE_ID",
+ "dataSources":{"syslog":[{"name":"ubuntu-syslog","streams":["Microsoft-Syslog"],
+   "facilityNames":["auth","authpriv","cron","daemon","kern","syslog","user"],
+   "logLevels":["Info","Notice","Warning","Error","Critical","Alert","Emergency"]}]},
+ "destinations":{"logAnalytics":[{"name":"workspace","workspaceResourceId":"$LAW_ID"}]},
+ "dataFlows":[{"streams":["Microsoft-Syslog"],"destinations":["workspace"]}]}}
+EOF
+DCR_ID=$(az monitor data-collection rule create -g $RG -n dcr-perimeter-ubuntu-syslog \
+  --location $LOCATION --rule-file dcr.json --query id -o tsv)
+
+cat > ubuntu-cloud-init.yaml <<'EOF'
+#cloud-config
+ssh_pwauth: false
+disable_root: true
+write_files:
+  - path: /etc/ssh/sshd_config.d/60-perimeter.conf
+    permissions: "0600"
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+      PermitEmptyPasswords no
+      X11Forwarding no
+      AllowAgentForwarding no
+      AllowTcpForwarding no
+      MaxAuthTries 3
+      LoginGraceTime 30
+  - path: /etc/sysctl.d/60-perimeter.conf
+    content: |
+      net.ipv4.conf.all.rp_filter = 1
+      net.ipv4.conf.all.accept_redirects = 0
+      net.ipv6.conf.all.accept_redirects = 0
+      net.ipv4.conf.all.send_redirects = 0
+      net.ipv4.conf.all.accept_source_route = 0
+      net.ipv4.conf.all.log_martians = 1
+      net.ipv4.tcp_syncookies = 1
+      kernel.kptr_restrict = 2
+      kernel.dmesg_restrict = 1
+      kernel.yama.ptrace_scope = 1
+      kernel.unprivileged_bpf_disabled = 1
+      fs.suid_dumpable = 0
+runcmd:
+  - sysctl --system
+  - systemctl try-restart ssh
+  - ufw default deny incoming
+  - ufw logging low
+  # One line per known network and port; keep these in step with the allowlist.
+  - ufw allow proto tcp from 203.0.113.0/24 to any port 22
+  - ufw allow proto tcp from 198.51.100.7/32 to any port 22
+  - ufw allow proto tcp from 192.0.2.10/32 to any port 22
+  - ufw --force enable
+EOF
+
+VM_ID=$(az vm create -g $RG -n $VM_NAME -l $LOCATION \
+  --image Canonical:ubuntu-24_04-lts:server:latest --size Standard_B2s \
+  --vnet-name vnet-perimeter --subnet snet-app \
+  --public-ip-address "" --nsg "" \
+  --security-type TrustedLaunch --enable-secure-boot true --enable-vtpm true \
+  --admin-username perimeteradmin --ssh-key-values ~/.ssh/id_ed25519.pub \
+  --authentication-type ssh --assign-identity \
+  --custom-data ubuntu-cloud-init.yaml --query id -o tsv)
+
+# The name configurationAccessEndpoint is fixed by Azure.
+az monitor data-collection rule association create --name configurationAccessEndpoint \
+  --resource "$VM_ID" --endpoint-id "$DCE_ID"
+az monitor data-collection rule association create --name dcra-ubuntu-syslog \
+  --resource "$VM_ID" --rule-id "$DCR_ID"
+az vm extension set -g $RG --vm-name $VM_NAME \
+  --name AzureMonitorLinuxAgent --publisher Microsoft.Azure.Monitor \
+  --enable-auto-upgrade true
+```
+
+`--nsg ""` stops `az vm create` adding a NIC-level group: the subnet's `nsg-app`
+already applies. Check it is hardened and logging (allow ten minutes for the
+first records):
+
+```bash
+az vm show -g $RG -n $VM_NAME --query securityProfile   # secureBoot + vTPM true
+az vm run-command invoke -g $RG -n $VM_NAME --command-id RunShellScript --scripts \
+  "sshd -T | grep -E 'passwordauth|permitrootlogin'; ufw status verbose; systemctl is-active azuremonitoragent"
+az monitor log-analytics query --workspace "$LAW_GUID" --analytics-query \
+  "Syslog | where Computer == '$VM_NAME' | summarize count() by Facility | order by count_ desc"
+```
+
+If a fresh VM sends nothing, open `pe-monitor` ▸ **DNS configuration**: it must
+list the endpoint's `*.handler.control.monitor.azure.com` and
+`*.ingest.monitor.azure.com` names. An endpoint added to the scope after the
+private endpoint was created may need its DNS zone group recreated.
+
+> **Patching with no internet.** The VM cannot reach the Ubuntu mirrors, so
+> `unattended-upgrades` and `apt` have nothing to fetch. Either **rebuild** from
+> the latest `Canonical:ubuntu-24_04-lts:server:latest` image on a schedule
+> (with Terraform, `terraform apply -replace='azurerm_linux_virtual_machine.ubuntu[0]'`),
+> or give the VNet a private package mirror or an allowlisted proxy (Azure
+> Firewall from §4) and point apt at it. Packages such as `auditd` and
+> `fail2ban` need the same mirror.
+
+---
+
 ## 7. Verify the perimeter
 
 ```bash
@@ -665,6 +807,30 @@ no CLI.
    Leave Traffic Analytics off unless separately reviewed. Verify delivered
    flow-log blobs and workspace records, not just Enabled switches.
 
+### I. The secure Ubuntu VM in the portal
+
+1. **Monitor ▸ Data Collection Endpoints ▸ Create** → `dce-perimeter`, this
+   region. **Networking**: public access **Disabled**. Then **Azure Monitor
+   Private Link Scopes ▸ ampls-perimeter ▸ Azure Monitor Resources ▸ Add** →
+   the endpoint.
+2. **Virtual machines ▸ Create** → `vm-perimeter-ubuntu`; image **Ubuntu Server
+   24.04 LTS**; **Security type: Trusted launch** with Secure Boot and vTPM;
+   size `Standard_B2s`; **SSH public key** authentication only. **Networking**:
+   `vnet-perimeter` / `snet-app`, **Public IP: None**, **NIC network security
+   group: None** (the subnet's `nsg-app` applies). **Management**: enable the
+   **system-assigned managed identity**; boot diagnostics off. **Advanced ▸
+   Custom data**: paste `ubuntu-cloud-init.yaml` from §6b with your ranges.
+   **Create**.
+3. **Monitor ▸ Data Collection Rules ▸ Create** → `dcr-perimeter-ubuntu-syslog`,
+   platform **Linux**, endpoint `dce-perimeter`. **Resources**: add the VM and
+   tick **Enable Data Collection Endpoints** with `dce-perimeter`. **Collect and
+   deliver**: **Linux Syslog**, facilities `auth`, `authpriv`, `cron`, `daemon`,
+   `kern`, `syslog`, `user` at **LOG_INFO**, destination `log-perimeter`.
+   Creating the rule installs the Azure Monitor Agent on the VM.
+4. After ten minutes: **log-perimeter ▸ Logs** → `Syslog | take 20` shows the
+   VM's records; the VM's **Extensions** blade lists `AzureMonitorLinuxAgent`
+   as **Provisioning succeeded**.
+
 ---
 
 ## Build it with Terraform
@@ -693,7 +859,13 @@ allowlist = [
   "198.51.100.7/32", # Corp VPN egress
   "192.0.2.10/32",   # On-call admin
 ]
+ubuntu_admin_ssh_public_key = "ssh-ed25519 AAAA... you@example.com"
 ```
+
+The list takes **one network or more**. To admit a network, add a line; to
+remove one, delete its line; then `terraform plan` and `terraform apply`. The
+IP Group, the NSG rule, the named location and the Ubuntu host firewall all
+change together. An empty list or a `/0` entry is refused at plan time.
 
 | Part of this guide           | In the module                                                                    |
 | ---------------------------- | -------------------------------------------------------------------------------- |
@@ -704,6 +876,7 @@ allowlist = [
 | §6 Azure Policy              | One built-in assignment (`assign_policies`)                                       |
 | §6 Portal and API            | Opt-in (`create_conditional_access`), and report-only until you change the state  |
 | §6a Logging                  | On by default: private Log Analytics, subscription/Blob diagnostics and VNet flow logs; shared Network Watcher must exist |
+| §6b Secure Ubuntu            | On by default (`create_ubuntu`): Trusted Launch Ubuntu 24.04, Azure Monitor Agent, private data collection endpoint |
 | VPN gateway                  | No                                                                                |
 
 **Files**
@@ -712,6 +885,7 @@ allowlist = [
 - [`variables.tf`](terraform/variables.tf): every input, starting with the allowlist
 - [`main.tf`](terraform/main.tf): the network, allowlist, private endpoints and Conditional Access
 - [`logging.tf`](terraform/logging.tf): private log access, destinations, diagnostics and retention
+- [`ubuntu.tf`](terraform/ubuntu.tf): the secure Ubuntu VM, its cloud-init hardening and syslog collection
 - [`outputs.tf`](terraform/outputs.tf): IDs and addresses for your own workloads
 - [`terraform.tfvars.example`](terraform/terraform.tfvars.example): a starting point for your values
 
@@ -723,8 +897,9 @@ allowlist = [
 
 Run `terraform test` with Terraform **1.7+** for
 [`tests/logging.tftest.hcl`](terraform/tests/logging.tftest.hcl). Mocked tests
-cover logging privacy/retention, disabled logging and builds without workload
-storage. They create no Azure resources and do not prove live delivery.
+cover logging privacy/retention, disabled logging, builds without workload
+storage, the Ubuntu VM's hardening and agent wiring, and a one-network
+allowlist. They create no Azure resources and do not prove live delivery.
 
 ---
 
@@ -744,6 +919,7 @@ gateway that gets you in.
 | Conditional Access (§6)                | Needs Microsoft Entra ID P1, licensed per user    | Per user        |
 | Logging private endpoints and DNS (§6a) | Two additional endpoints and four additional DNS zones | About $16.60 before data |
 | Log Analytics, VNet flow logs and Blob storage | Ingestion, retained GB and storage operations; table-specific retention pricing | By usage |
+| Ubuntu VM `Standard_B2s` with 30 GB Standard SSD (§6b) | $0.0416/hour + $2.40/month disk | $32.77 |
 
 The storage and SQL endpoints with their two DNS zones come to about $16 a
 month. The VPN gateway is the main fixed cost, and Azure Firewall, if you add
@@ -836,6 +1012,7 @@ days. That is the whole reason for the excluded group.
 - [ ] A Private DNS Zone is linked to the VNet for each service so hostnames resolve privately.
 - [ ] Azure Policy denies public IPs and public service access.
 - [ ] Activity/Blob diagnostics and VNet flow-log blobs are delivering; retention is configured and public workspace access is disabled.
+- [ ] The Ubuntu VM has no public IP, Trusted Launch and key-only SSH, and its `Syslog` records reach the workspace through the private data collection endpoint.
 - [ ] Log readers use private endpoints and narrow Entra RBAC; evidence is exported before teardown.
 - [ ] Conditional Access blocks Azure management sign-ins outside the known networks; emergency-access accounts are excluded and tested.
 - [ ] The way back in is tested: a second allowlisted range, Run Command, and an emergency-access account.

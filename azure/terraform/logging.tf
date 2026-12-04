@@ -95,7 +95,7 @@ resource "azurerm_private_endpoint" "monitor" {
     private_dns_zone_ids = concat([for z in azurerm_private_dns_zone.monitor : z.id], [local.logging_blob_zone_id])
   }
 
-  depends_on = [azurerm_monitor_private_link_scoped_service.workspace]
+  depends_on = [azurerm_monitor_private_link_scoped_service.workspace, azurerm_monitor_private_link_scoped_service.endpoint]
 }
 
 resource "azurerm_monitor_diagnostic_setting" "activity" {

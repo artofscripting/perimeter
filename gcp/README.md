@@ -150,6 +150,19 @@ Tag workload VMs with `--tags=perimeter` so this rule applies to them. **No rule
 uses `0.0.0.0/0` as an allowed source** — the only allowed sources are the known
 ranges.
 
+`ALLOWLIST` holds **one range or more**, comma-separated with no spaces. To
+**add** a network, append `,<cidr>`; to **remove** one, delete it from the
+string. Then push the new set to every rule that uses it:
+
+```bash
+ALLOWLIST="203.0.113.0/24,198.51.100.7/32,203.0.113.64/26"   # e.g. one added, one removed
+gcloud compute firewall-rules update allow-allowlist-mgmt --source-ranges="$ALLOWLIST"
+```
+
+Also refresh the copies held by value: the access level in §4 and the Ubuntu
+host firewall in §6b (`ufw allow` / `ufw delete allow`). With Terraform,
+editing the one variable updates all of them.
+
 ### Allow needed egress (Google APIs + internal) — still no open egress
 
 ```bash
@@ -467,10 +480,163 @@ Allow several minutes and compare timestamps/source identities. Check for
 both allowed and denied **firewall** decisions, DNS queries and the expected
 Data Access event; an Enabled flag or an empty bucket is not proof of delivery.
 Cloud SQL Admin API auditing is not PostgreSQL statement auditing, and a sink
-does not install a VM/application logging agent. See
+does not install a VM/application logging agent (§6b does). See
 [VPC Flow Logs](https://cloud.google.com/vpc/docs/flow-logs),
 [Data Access audit configuration](https://cloud.google.com/logging/docs/audit/configure-data-access)
 and [log routing](https://cloud.google.com/logging/docs/routing/overview).
+
+---
+
+## 6b. A secure Ubuntu workload that ships its logs
+
+A workload to prove the design end to end: an **Ubuntu 24.04 LTS** VM in
+`snet-app` with **no external IP**, signed in through **OS Login** rather than
+SSH keys in metadata. The **Ops Agent** sends its logs to the `perimeter-logs`
+bucket through the restricted VIP. The Terraform module builds it by default
+(`create_ubuntu`).
+
+What makes it secure:
+
+| Layer    | Setting                                                                          |
+| -------- | -------------------------------------------------------------------------------- |
+| Network  | Tag `perimeter`, so §2's rules apply; no external IP; egress only to Google      |
+| VM       | **Shielded VM**: Secure Boot, vTPM and integrity monitoring; serial port off     |
+| Access   | OS Login (IAM decides who logs in), project-wide SSH keys blocked                |
+| Identity | A dedicated service account with **Logs Writer** and **Monitoring Metric Writer** only, never the Compute Engine default account |
+| SSH      | Passwords, keyboard-interactive, root login, agent/TCP/X11 forwarding all off    |
+| Kernel   | Reverse-path filtering, no redirects or source routing, martians logged, `kptr`/`dmesg`/ptrace/BPF restricted |
+| Host     | `ufw` denies inbound except the allowlist on the allowed ports, so the host repeats the firewall |
+
+**One extra private path.** The Ops Agent's package repository,
+`packages.cloud.google.com`, is served by `private.googleapis.com`
+(`199.36.153.8/30`), not by the restricted VIP. Route and allow that range, and
+resolve **only that one name** to it; every other Google API stays on the
+restricted VIP. The startup steps install the agent from Google's repository
+alone, because the Ubuntu mirrors are unreachable and a plain `apt-get update`
+would fail.
+
+```bash
+gcloud compute routes create route-private-apis --network=net-perimeter \
+  --destination-range=199.36.153.8/30 --next-hop-gateway=default-internet-gateway
+gcloud compute firewall-rules create allow-egress-agent-repo \
+  --network=net-perimeter --direction=EGRESS --action=ALLOW \
+  --rules=tcp:443 --destination-ranges=199.36.153.8/30 \
+  --target-tags=perimeter --priority=1000 --enable-logging
+gcloud dns managed-zones create zone-packages-cloud-google --visibility=private \
+  --dns-name=packages.cloud.google.com. --networks=net-perimeter \
+  --description="Ops Agent repository through private.googleapis.com"
+gcloud dns record-sets create packages.cloud.google.com. --zone=zone-packages-cloud-google \
+  --type=A --ttl=300 --rrdatas=199.36.153.8,199.36.153.9,199.36.153.10,199.36.153.11
+
+SA="perimeter-ubuntu@$PROJECT.iam.gserviceaccount.com"
+gcloud iam service-accounts create perimeter-ubuntu \
+  --display-name="Secure Ubuntu VM (logs and metrics only)"
+for ROLE in roles/logging.logWriter roles/monitoring.metricWriter; do
+  gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:$SA" \
+    --role="$ROLE" --condition=None
+done
+
+cat > ubuntu-cloud-init.yaml <<'EOF'
+#cloud-config
+ssh_pwauth: false
+disable_root: true
+write_files:
+  - path: /etc/ssh/sshd_config.d/60-perimeter.conf
+    permissions: "0600"
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+      PermitEmptyPasswords no
+      X11Forwarding no
+      AllowAgentForwarding no
+      AllowTcpForwarding no
+      MaxAuthTries 3
+      LoginGraceTime 30
+  - path: /etc/sysctl.d/60-perimeter.conf
+    content: |
+      net.ipv4.conf.all.rp_filter = 1
+      net.ipv4.conf.all.accept_redirects = 0
+      net.ipv6.conf.all.accept_redirects = 0
+      net.ipv4.conf.all.send_redirects = 0
+      net.ipv4.conf.all.accept_source_route = 0
+      net.ipv4.conf.all.log_martians = 1
+      net.ipv4.tcp_syncookies = 1
+      kernel.kptr_restrict = 2
+      kernel.dmesg_restrict = 1
+      kernel.yama.ptrace_scope = 1
+      kernel.unprivileged_bpf_disabled = 1
+      fs.suid_dumpable = 0
+  - path: /etc/perimeter/ops-agent.yaml
+    content: |
+      logging:
+        receivers:
+          ubuntu_security:
+            type: files
+            include_paths: [/var/log/auth.log, /var/log/kern.log, /var/log/ufw.log,
+              /var/log/cloud-init-output.log, /var/log/unattended-upgrades/unattended-upgrades.log]
+        service:
+          pipelines:
+            ubuntu_security:
+              receivers: [ubuntu_security]
+runcmd:
+  - sysctl --system
+  - systemctl try-restart ssh
+  - ufw default deny incoming
+  - ufw logging low
+  # One line per known network and port; keep these in step with the allowlist.
+  - ufw allow proto tcp from 203.0.113.0/24 to any port 22
+  - ufw allow proto tcp from 198.51.100.7/32 to any port 22
+  - ufw allow proto tcp from 192.0.2.10/32 to any port 22
+  - ufw --force enable
+  - install -d -m 0755 /etc/apt/keyrings
+  - curl -fsSL --retry 10 -o /etc/apt/keyrings/google-cloud-ops-agent.asc https://packages.cloud.google.com/apt/doc/apt-key.gpg
+  - . /etc/os-release && echo "deb [signed-by=/etc/apt/keyrings/google-cloud-ops-agent.asc] https://packages.cloud.google.com/apt google-cloud-ops-agent-$VERSION_CODENAME-all main" > /etc/apt/sources.list.d/google-cloud-ops-agent.list
+  - apt-get update -o Dir::Etc::sourcelist=sources.list.d/google-cloud-ops-agent.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0
+  - DEBIAN_FRONTEND=noninteractive apt-get install -y google-cloud-ops-agent
+  - install -m 0644 /etc/perimeter/ops-agent.yaml /etc/google-cloud-ops-agent/config.yaml
+  - systemctl restart google-cloud-ops-agent
+EOF
+
+gcloud compute instances create vm-perimeter-ubuntu --zone="$REGION-a" \
+  --machine-type=e2-small --subnet=snet-app --no-address --tags=perimeter \
+  --image-family=ubuntu-2404-lts-amd64 --image-project=ubuntu-os-cloud \
+  --boot-disk-size=20GB --boot-disk-type=pd-balanced \
+  --shielded-secure-boot --shielded-vtpm --shielded-integrity-monitoring \
+  --service-account="$SA" --scopes=cloud-platform \
+  --metadata=enable-oslogin=TRUE,block-project-ssh-keys=TRUE,serial-port-enable=FALSE \
+  --metadata-from-file=user-data=ubuntu-cloud-init.yaml
+
+# Route the VM's logs to the dedicated bucket as well.
+gcloud logging sinks update perimeter-logs \
+  --log-filter="$LOG_FILTER OR log_id(\"syslog\") OR log_id(\"ubuntu_security\")"
+```
+
+The built-in Ops Agent pipeline already sends `/var/log/syslog` as log
+`syslog`; the `ubuntu_security` receiver adds the files rsyslog keeps out of it:
+`auth.log` (SSH and sudo), `kern.log`, `ufw.log` (host-firewall drops),
+`cloud-init-output.log` and the unattended-upgrades log. Check it is hardened
+and logging (allow a few minutes for cloud-init):
+
+```bash
+gcloud compute instances describe vm-perimeter-ubuntu --zone="$REGION-a" \
+  --format='value(shieldedInstanceConfig, networkInterfaces[0].accessConfigs)'  # secure boot on, no access config
+gcloud compute ssh vm-perimeter-ubuntu --zone="$REGION-a" --internal-ip   # from an allowlisted network
+#   sudo sshd -T | grep -E 'passwordauth|permitrootlogin'  -> no / no
+#   sudo ufw status verbose                                -> deny (incoming)
+#   systemctl is-active google-cloud-ops-agent             -> active
+gcloud logging read 'log_id("ubuntu_security") OR log_id("syslog")' --project="$PROJECT" \
+  --bucket=perimeter-logs --location="$REGION" --view=_AllLogs --freshness=1h --limit=10
+```
+
+> **Patching with no internet.** The VM cannot reach the Ubuntu mirrors, so
+> `unattended-upgrades` and `apt` have nothing to fetch. Either **recreate** the
+> VM from the latest `ubuntu-2404-lts-amd64` image on a schedule (with
+> Terraform, `terraform apply -replace='google_compute_instance.ubuntu[0]'`), or
+> give the VPC a private mirror (Artifact Registry remote repositories can proxy
+> the Ubuntu archive over the private path) and point apt at it. Packages such
+> as `auditd` and `fail2ban` need the same mirror. **OS patch management** in VM
+> Manager can schedule the updates once a mirror exists.
 
 ---
 
@@ -503,8 +669,10 @@ gcloud projects list                           # expect access denied by policy
 ## 8. Teardown
 
 ```bash
-# Reverse order: SQL -> PSC endpoint -> service peering -> DNS -> route ->
+# Reverse order: VM -> SQL -> PSC endpoint -> service peering -> DNS -> route ->
 # firewall -> subnet -> VPC. The network only deletes once nothing uses it.
+gcloud compute instances delete vm-perimeter-ubuntu --zone="$REGION-a" -q
+gcloud iam service-accounts delete "perimeter-ubuntu@$PROJECT.iam.gserviceaccount.com" -q
 gcloud sql instances delete sql-perimeter -q
 gcloud compute forwarding-rules delete pscgoogleapis --global -q
 gcloud compute addresses delete psc-google-apis --global -q
@@ -517,10 +685,13 @@ gcloud dns record-sets delete restricted.googleapis.com. --zone=zone-googleapis 
 gcloud dns managed-zones delete zone-googleapis
 gcloud dns record-sets delete app.internal.perimeter. --zone=zone-internal --type=A
 gcloud dns managed-zones delete zone-internal
+gcloud dns record-sets delete packages.cloud.google.com. --zone=zone-packages-cloud-google --type=A
+gcloud dns managed-zones delete zone-packages-cloud-google
 
-gcloud compute routes delete route-restricted-apis -q
+gcloud compute routes delete route-restricted-apis route-private-apis -q
 gcloud compute firewall-rules delete allow-allowlist-mgmt allow-internal \
-  allow-egress-internal allow-egress-google-apis deny-all-ingress deny-all-egress -q
+  allow-egress-internal allow-egress-google-apis allow-egress-agent-repo \
+  deny-all-ingress deny-all-egress -q
 gcloud compute networks subnets delete snet-app --region=$REGION -q
 gcloud compute networks delete net-perimeter -q
 ```
@@ -643,6 +814,30 @@ bar).
    select that view and verify fresh traffic, DNS and audit records. Confirm
    the VPC Service Controls perimeter includes Cloud Logging.
 
+### I. The secure Ubuntu VM in the console
+
+1. **VPC network ▸ Routes ▸ Create route** → `route-private-apis`, destination
+   `199.36.153.8/30`, next hop **Default internet gateway**. **Firewall ▸ Create
+   rule** → `allow-egress-agent-repo`, Egress, Allow, target tag `perimeter`,
+   destination `199.36.153.8/30`, tcp `443`, logs on.
+2. **Cloud DNS ▸ Create zone** → Private, `zone-packages-cloud-google`, DNS name
+   `packages.cloud.google.com.`, network `net-perimeter`; add an **A** record at
+   the zone apex → `199.36.153.8`…`.11`.
+3. **IAM & Admin ▸ Service accounts ▸ Create** → `perimeter-ubuntu` with roles
+   **Logs Writer** and **Monitoring Metric Writer** only.
+4. **Compute Engine ▸ VM instances ▸ Create** → `vm-perimeter-ubuntu`, `e2-small`;
+   **Boot disk ▸ Change** → **Ubuntu 24.04 LTS** (x86/64). **Security**: turn on
+   **Secure Boot**, **vTPM** and **Integrity monitoring**; service account
+   `perimeter-ubuntu`, access scope *Allow full access* (the roles are the
+   limit). **Networking**: tag `perimeter`, subnet `snet-app`, **External IPv4
+   address = None**. **Advanced ▸ Metadata**: `enable-oslogin` = `TRUE`,
+   `block-project-ssh-keys` = `TRUE`, `user-data` = the
+   `ubuntu-cloud-init.yaml` from §6b with your ranges → **Create**.
+5. **Log Router ▸ perimeter-logs ▸ Edit** → append
+   `OR log_id("syslog") OR log_id("ubuntu_security")` to the filter. After a
+   few minutes, **Logs Explorer** on the bucket's `_AllLogs` view shows the VM's
+   `ubuntu_security` entries.
+
 ---
 
 ## Build it with Terraform
@@ -669,6 +864,11 @@ allowlist = [
 ]
 ```
 
+The list takes **one network or more**. To admit a network, add a line; to
+remove one, delete its line; then `terraform plan` and `terraform apply`. The
+firewall rule, the access level and the Ubuntu host firewall all change
+together. An empty list or a `/0` entry is refused at plan time.
+
 | Part of this guide                         | In the module                                                         |
 | ------------------------------------------ | --------------------------------------------------------------------- |
 | §1 VPC and subnet                          | Yes                                                                   |
@@ -681,6 +881,7 @@ allowlist = [
 | §5 Private DNS for your own names          | Yes (`private_zone_dns_name`)                                          |
 | §6 Organization policies                   | Opt-in (`enforce_org_policies`)                                        |
 | §6a Logging                                | Enabled: VPC flow/firewall/DNS logs, Data Access audit settings, regional bucket and same-project sink |
+| §6b Secure Ubuntu                          | On by default (`create_ubuntu`): Shielded VM, OS Login, Ops Agent over private paths |
 
 **Files**
 
@@ -688,6 +889,7 @@ allowlist = [
 - [`variables.tf`](terraform/variables.tf): every input, starting with the allowlist
 - [`main.tf`](terraform/main.tf): the network, firewall, private access and perimeter
 - [`logging.tf`](terraform/logging.tf): audit configuration, DNS logging, regional log bucket and sink
+- [`ubuntu.tf`](terraform/ubuntu.tf): the secure Ubuntu VM, its service account, cloud-init hardening and the agent repository path
 - [`outputs.tf`](terraform/outputs.tf): IDs and addresses for your own workloads
 - [`terraform.tfvars.example`](terraform/terraform.tfvars.example): a starting point for your values
 
@@ -698,7 +900,8 @@ allowlist = [
 
 Run `terraform test` with Terraform **1.7+** for
 [`tests/logging.tftest.hcl`](terraform/tests/logging.tftest.hcl). Mocked plans
-check logging defaults and invalid sampling/retention without creating cloud
+check logging defaults, invalid sampling/retention, the Ubuntu VM's hardening
+and log routing, and a one-network allowlist without creating cloud
 resources. They do not prove live delivery or the deployed IAM policy.
 
 ---
@@ -715,9 +918,11 @@ resources. They do not prove live delivery or the deployed IAM policy.
 | Cloud SQL                                                    | Per vCPU, per GB of memory and per GB of storage       | See the calculator |
 | Cloud NAT, only if you add internet egress                   | $0.045/GiB plus an hourly charge per VM that uses it   | By usage        |
 | Cloud Logging, Data Access and network logs                  | Chargeable log ingestion/storage/query features; retention and duplicate copies affect cost | By usage |
+| Secure Ubuntu VM (§6b), `e2-small` + 20 GB pd-balanced       | About $0.0168/hour + $0.10 per GB-month                | $14.23          |
 
-The fixed cost of this baseline is under $10 a month: the endpoint and the two
-DNS zones, **before logging usage**. A VPN and the database are what add to it.
+The fixed cost of this baseline is under $10 a month: the endpoint and the
+DNS zones, **before logging usage**. The Ubuntu VM adds about $14 (set
+`create_ubuntu = false` to leave it out); a VPN and the database add more.
 
 > List prices in US dollars for us-central1 (Iowa), checked in December 2026 and
 > shown at 730 hours a month. Data transfer, storage and compute come on top.
@@ -813,6 +1018,7 @@ unbound group.
 - [ ] The way back in is tested: a second allowlisted range, IAP TCP forwarding, and the unbound administrators' group.
 - [ ] Org Policy forbids external IPs and public SQL / bucket access.
 - [ ] VPC flow, firewall, DNS and Data Access logs reach the regional bucket; sampling, retention and reader IAM are reviewed.
+- [ ] The Ubuntu VM has no external IP, Shielded VM and OS Login, runs as a logs-only service account, and its `ubuntu_security` and `syslog` entries reach the bucket.
 - [ ] Cloud Logging is included in the service perimeter; built-in audit retention and existing IAM/audit settings are preserved.
 - [ ] Verification §7 passes from both an allowlisted and a non-allowlisted source.
 

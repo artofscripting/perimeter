@@ -87,6 +87,18 @@ variable "create_database" {
   default     = false
 }
 
+variable "create_ubuntu" {
+  description = "Create the secure Ubuntu 24.04 instance from section 7b of the guide, with its logs shipped to CloudWatch Logs when enable_logging is true."
+  type        = bool
+  default     = true
+}
+
+variable "ubuntu_instance_type" {
+  description = "Instance type of the Ubuntu instance."
+  type        = string
+  default     = "t3.micro"
+}
+
 variable "break_glass_role_name" {
   description = "Role exempted from the console/API allowlist policy. Create it before you attach the policy."
   type        = string

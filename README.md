@@ -48,7 +48,10 @@ guides at once and takes you to the matching section.
 
 **Your values**, above the guide, takes your real ranges, regions, project and
 hostname once and rewrites every command with them, marking each place it
-changed. They are stored in your browser only and never leave it. Each guide's
+changed. Known networks are a list of **one or more** IPs or CIDRs: **Add
+network** appends a row, the **×** beside a row removes it (at least one stays).
+The first three entries replace the guides' three example ranges; extra entries
+are added to the lists and repeated lines that hold those ranges. They are stored in your browser only and never leave it. Each guide's
 checklist is tickable too, with its progress saved the same way. **Print / PDF**
 lays the current guide out as a clean document, and the header has a light/dark
 switch.
@@ -97,6 +100,21 @@ WAF and firewall logging. Default operational retention is 30 days; built-in
 audit retention and versioned archives have the documented exceptions.
 Logging adds usage costs and requires account/subscription/project-wide
 permissions for audit configuration. These are logs, not new alerts.
+
+### A secure Ubuntu workload in each baseline
+
+Each private baseline now builds a hardened **Ubuntu 24.04 LTS** VM with no
+public IP (on by default; `create_ubuntu = false` leaves it out). cloud-init
+locks down SSH and the kernel and turns on `ufw` with the same allowlist, and the
+cloud's own agent ships `auth.log`, syslog, kernel, firewall and update logs to
+the logging service over private paths only:
+[AWS](aws/README.md#7b-a-secure-ubuntu-workload-that-ships-its-logs) (CloudWatch
+agent, Session Manager access),
+[Azure](azure/README.md#6b-a-secure-ubuntu-workload-that-ships-its-logs) (Azure
+Monitor Agent through Private Link, Trusted Launch) and
+[Google Cloud](gcp/README.md#6b-a-secure-ubuntu-workload-that-ships-its-logs) (Ops
+Agent, Shielded VM, OS Login). With no internet egress, patch by rebuilding from
+the latest image or through a private mirror.
 
 ## Guides
 
@@ -154,7 +172,9 @@ you out.
 
 > Replace the placeholder ranges (`203.0.113.0/24`, `198.51.100.7/32`,
 > `192.0.2.10/32`) with your real office/VPN/admin CIDRs before applying
-> anything.
+> anything. You need **at least one** known network and can list as many as you
+> like: add or delete entries in the one allowlist (or the Terraform
+> `allowlist` variable) and every rule that uses it follows.
 
 ---
 

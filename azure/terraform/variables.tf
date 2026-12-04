@@ -115,6 +115,30 @@ variable "conditional_access_state" {
   }
 }
 
+variable "create_ubuntu" {
+  description = "Create the secure Ubuntu 24.04 VM from section 6b of the guide, with the Azure Monitor Agent shipping its syslog to the workspace when enable_logging is true."
+  type        = bool
+  default     = true
+}
+
+variable "ubuntu_vm_size" {
+  description = "Size of the Ubuntu VM. It must support Trusted Launch."
+  type        = string
+  default     = "Standard_B2s"
+}
+
+variable "ubuntu_admin_username" {
+  description = "Admin user on the Ubuntu VM. It signs in with the SSH key only."
+  type        = string
+  default     = "perimeteradmin"
+}
+
+variable "ubuntu_admin_ssh_public_key" {
+  description = "SSH public key for the admin user, e.g. the contents of ~/.ssh/id_ed25519.pub. Required when create_ubuntu is true."
+  type        = string
+  default     = null
+}
+
 variable "enable_logging" {
   description = "Enable private Log Analytics, subscription Activity Log export, blob access logs and VNet flow logs."
   type        = bool

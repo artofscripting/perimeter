@@ -25,7 +25,9 @@ resource "google_logging_project_sink" "this" {
     log_id("cloudaudit.googleapis.com/data_access") OR
     log_id("compute.googleapis.com/vpc_flows") OR
     log_id("compute.googleapis.com/firewall") OR
-    log_id("dns.googleapis.com/dns_queries")
+    log_id("dns.googleapis.com/dns_queries") OR
+    log_id("syslog") OR
+    log_id("ubuntu_security")
   EOT
 }
 

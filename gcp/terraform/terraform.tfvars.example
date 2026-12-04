@@ -6,7 +6,13 @@ region     = "us-central1"
 log_retention_days = 30
 flow_log_sampling = 0.5
 
-# The known networks. This is the only place the allowlist is defined.
+# The secure Ubuntu VM (section 6b). Set to false to skip it.
+create_ubuntu       = true
+ubuntu_machine_type = "e2-small"
+
+# The known networks: one entry or more. This is the only place the allowlist
+# is defined. Add a line to admit a network, delete its line to remove it, then
+# run terraform apply.
 allowlist = [
   "203.0.113.0/24",  # HQ office
   "198.51.100.7/32", # Corp VPN egress
