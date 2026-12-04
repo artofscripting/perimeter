@@ -133,6 +133,14 @@ plain HTML copy at its own address (`aws/`, `aws/public-edge.html`,
 the site. They are generated: after editing a guide, run `npm run pages` and
 commit the result. `npm test` fails while a copy is out of date.
 
+### One offline file
+
+[`perimeter.html`](perimeter.html) holds every guide in a single
+self-contained file: styles, diagrams, logos and the Terraform sources are
+embedded, and it makes no requests. The site links to it as a download. It is
+generated: after editing a guide, run `npm run single` and commit the result.
+`npm test` fails while it is out of date.
+
 ### Logging
 
 All three baseline Terraform modules now enable network and audit logging.

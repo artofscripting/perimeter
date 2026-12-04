@@ -14,5 +14,3 @@ crash.log
 # Local notes for AI assistants; not part of the published site
 aihandoff.md
 
-# The single-file edition, built by npm run single
-perimeter.html
