@@ -45,7 +45,8 @@ address too: use the `#` that appears beside a heading, for example
 
 **Your values**, above the guide, takes your real ranges, regions, project and
 hostname once and rewrites every command with them, marking each place it
-changed. They are stored in your browser only and never leave it.
+changed. They are stored in your browser only and never leave it. Each guide's
+checklist is tickable too, with its progress saved the same way.
 
 The page is locked down the way the guides ask you to lock down everything
 else. The two third-party scripts it loads are version-pinned and checked

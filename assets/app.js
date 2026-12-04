@@ -153,6 +153,7 @@
     docEl.innerHTML = html;
     addHeadingIds(docEl);
     fixLinks(docEl, base);
+    initChecklists(docEl);        // before values are swapped in, so an item's key is its original text
     addSourceViewers(docEl);
     applyValues(docEl);
     highlight(docEl);
@@ -542,6 +543,86 @@
     document.getElementById("values-clear").addEventListener("click", clearValues);
     dialog.addEventListener("click", function (e) { if (e.target === dialog) dialog.close(); });   // click on the backdrop
     showValuesState();
+  }
+
+  /* ---- checklists ----
+     Markdown task lists arrive as disabled checkboxes. Make them real: each
+     item can be ticked, progress is shown above the list, and the ticks are
+     remembered per guide in this browser. An item is keyed by its own text,
+     so adding or reordering items does not shuffle the ticks. */
+  var CHECKS_KEY = "perimeter.checks.v1";
+  function loadChecks() {
+    try { var v = JSON.parse(localStorage.getItem(CHECKS_KEY) || "{}"); return v && typeof v === "object" ? v : {}; }
+    catch (e) { return {}; }
+  }
+  function saveChecks(all) {
+    try { localStorage.setItem(CHECKS_KEY, JSON.stringify(all)); } catch (e) { /* ticks last for this visit */ }
+  }
+  function textKey(text) {
+    var h = 5381, s = text.replace(/\s+/g, " ").trim();
+    for (var i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+    return h.toString(36);
+  }
+
+  function initChecklists(root) {
+    var boxes = Array.prototype.slice.call(root.querySelectorAll('li > input[type="checkbox"]'));
+    if (!boxes.length) return;
+    var guide = current.p + ":" + current.v;
+    var ticked = loadChecks()[guide];
+    if (!Array.isArray(ticked)) ticked = [];
+    var lists = [];
+
+    boxes.forEach(function (box) {
+      var li = box.parentNode, list = li.parentNode;
+      var key = textKey(li.textContent);
+      var label = document.createElement("label");
+      while (li.firstChild) label.appendChild(li.firstChild);
+      li.appendChild(label);
+      li.classList.add("task");
+      box.disabled = false;
+      box.checked = ticked.indexOf(key) >= 0;
+      li.classList.toggle("done", box.checked);
+      box.setAttribute("data-key", key);
+      box.addEventListener("change", function () {
+        li.classList.toggle("done", box.checked);
+        store(list);
+      });
+      if (lists.indexOf(list) < 0) lists.push(list);
+    });
+
+    lists.forEach(function (list) {
+      list.classList.add("tasks");
+      var bar = document.createElement("div"), count = document.createElement("span");
+      var meter = document.createElement("progress"), clear = document.createElement("button");
+      bar.className = "tasks-bar"; count.className = "tasks-count"; clear.className = "link-btn";
+      count.setAttribute("aria-live", "polite");
+      clear.type = "button"; clear.textContent = "Clear ticks";
+      clear.addEventListener("click", function () {
+        list.querySelectorAll('input[type="checkbox"]').forEach(function (b) {
+          b.checked = false; b.parentNode.parentNode.classList.remove("done");
+        });
+        store(list);
+      });
+      bar.appendChild(count); bar.appendChild(meter); bar.appendChild(clear);
+      list.parentNode.insertBefore(bar, list);
+      list.tasksBar = { count: count, meter: meter, clear: clear };
+      progress(list);
+    });
+
+    function progress(list) {
+      var all = list.querySelectorAll('input[type="checkbox"]'), done = list.querySelectorAll('input[type="checkbox"]:checked').length;
+      var ui = list.tasksBar;
+      ui.meter.max = all.length; ui.meter.value = done;
+      ui.count.textContent = done === all.length ? "All " + all.length + " done" : done + " of " + all.length + " done";
+      ui.clear.hidden = done === 0;
+    }
+    function store(list) {
+      var all = loadChecks(), keys = [];
+      root.querySelectorAll('li.task input[type="checkbox"]:checked').forEach(function (b) { keys.push(b.getAttribute("data-key")); });
+      if (keys.length) all[guide] = keys; else delete all[guide];
+      saveChecks(all);
+      progress(list);
+    }
   }
 
   /* ---- sections ---- */

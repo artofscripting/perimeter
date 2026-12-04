@@ -317,8 +317,19 @@ dialog.values footer { display: flex; justify-content: flex-end; gap: 10px; flex
 .markdown-body details.src .src-body pre { margin: 10px 0 6px; max-height: 70vh; overflow: auto; }
 .markdown-body details.src .src-link { margin: 0 0 4px; font-size: .85rem; }
 
-/* checklists */
-.markdown-body input[type="checkbox"] { margin-right: 8px; }
+/* checklists: tickable, with progress shown above the list */
+.markdown-body ul.tasks { list-style: none; padding-left: 0; }
+.markdown-body li.task { margin: 2px 0; }
+.markdown-body li.task label { display: block; position: relative; padding: 6px 10px 6px 38px; border-radius: 8px; cursor: pointer; }
+.markdown-body li.task label:hover { background: var(--surface); }
+.markdown-body li.task input[type="checkbox"] {
+  position: absolute; left: 10px; top: .62em; width: 17px; height: 17px; margin: 0; cursor: pointer; accent-color: var(--accent);
+}
+.markdown-body li.task.done label { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--border); }
+.tasks-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 4px 0 10px; font-size: .9rem; font-weight: 700; color: var(--heading); }
+.tasks-bar progress { flex: 1 1 160px; max-width: 320px; height: 8px; accent-color: var(--accent); }
+.tasks-bar .link-btn { margin-left: 0; font-size: .85rem; }
+.tasks-bar .link-btn[hidden] { display: none; }
 
 /* ---------- Footer ---------- */
 .site-footer { border-top: 1px solid var(--border); background: var(--surface); }
