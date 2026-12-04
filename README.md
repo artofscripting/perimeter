@@ -36,7 +36,9 @@ source of truth) in a tabbed viewer with a per-page table of contents, copy
 buttons, syntax-highlighted commands and the architecture diagrams. A toggle
 switches between the **Private baseline** and **Public edge** architecture for
 each cloud. Deep-link a guide with `#aws`, `#azure`, `#gcp` (baseline) or
-`#aws/edge`, `#azure/edge`, `#gcp/edge` (public edge).
+`#aws/edge`, `#azure/edge`, `#gcp/edge` (public edge). Every section has its own
+address too: use the `#` that appears beside a heading, for example
+`#aws/edge/teardown`.
 
 > Opening `index.html` straight from disk shows a notice instead of the guides —
 > browsers block the Markdown fetch over `file://`. Preview locally with

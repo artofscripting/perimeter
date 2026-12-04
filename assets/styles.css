@@ -41,6 +41,10 @@
 * { box-sizing: border-box; }
 
 html { scroll-behavior: smooth; scroll-padding-top: 84px; }
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { transition-duration: 0s !important; }
+}
 
 body {
   margin: 0;
@@ -191,6 +195,14 @@ figure.diagram figcaption { color: var(--muted); font-size: .88rem; text-align: 
 .markdown-body h2 { font-size: 1.5rem; color: var(--heading); margin: 42px 0 14px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
 .markdown-body h3 { font-size: 1.2rem; color: var(--heading); margin: 28px 0 10px; }
 .markdown-body h4 { font-size: 1.02rem; color: var(--heading); margin: 20px 0 8px; }
+/* "#" link beside each heading: shown on hover or keyboard focus, and always
+   faintly visible where there is no hover (touch screens) */
+.markdown-body .anchor { margin-left: .4em; font-weight: 400; color: var(--muted); opacity: 0; text-decoration: none; transition: opacity .12s; }
+.markdown-body :is(h2, h3, h4):hover .anchor, .markdown-body .anchor:focus-visible { opacity: 1; }
+.markdown-body .anchor:hover { color: var(--accent); }
+@media (hover: none) { .markdown-body .anchor { opacity: .45; } }
+/* headings receive focus when jumped to; they are not controls, so no ring */
+.markdown-body :is(h2, h3, h4):focus { outline: none; }
 .markdown-body p, .markdown-body li { color: var(--text); }
 .markdown-body img { max-width: 100%; height: auto; }
 .markdown-body hr { border: none; border-top: 1px solid var(--border); margin: 34px 0; }

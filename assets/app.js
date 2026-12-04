@@ -3,6 +3,10 @@
    Renders the per-provider Markdown guides into the guide pane.
    Two dimensions: provider (aws|azure|gcp) and variant (base|edge).
    Markdown stays the single source of truth; this only presents it.
+
+   URLs:  #aws            the AWS baseline guide
+          #aws/edge       the AWS public-edge guide
+          #aws/base/<id>  a section of a guide (same for /edge/<id>)
    ============================================================ */
 (function () {
   "use strict";
@@ -23,11 +27,13 @@
   var tocMobile = document.getElementById("toc-mobile");
   var tocMobileList = document.getElementById("toc-mobile-list");
   var tocCurrent = document.getElementById("toc-current");
-  var spy = null;   // the scroll-spy observer for the guide on screen
+  var guidesEl = document.getElementById("guides");
   var tabs = Array.prototype.slice.call(document.querySelectorAll(".tab"));
   var variantBtns = Array.prototype.slice.call(document.querySelectorAll(".seg-btn"));
   var cache = {};
   var current = { p: null, v: "base" };
+  var spy = null;   // the scroll-spy observer for the guide on screen
+  var calm = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : { matches: false };
 
   /* ---- helpers ---- */
   function isRelative(url) {
@@ -37,14 +43,31 @@
     return text.toLowerCase().trim()
       .replace(/[^\w\- ]+/g, "").replace(/\s+/g, "-").replace(/-+/g, "-");
   }
-  function hashFor(p, v) { return v === "edge" ? "#" + p + "/edge" : "#" + p; }
+  function escapeHtml(s) {
+    return s.replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+  function titleOf(h) { return h.getAttribute("data-title") || h.textContent; }
+  /* glide when asked to, unless the reader has asked for less motion */
+  function motion(smooth) { return smooth && !calm.matches ? "smooth" : "instant"; }
+
+  /* ---- URLs ---- */
+  function hashFor(p, v, slug) {
+    if (slug) return "#" + p + "/" + v + "/" + slug;
+    return v === "edge" ? "#" + p + "/edge" : "#" + p;
+  }
   function parseHash() {
     var h = (location.hash || "").replace(/^#/, "");
+    try { h = decodeURIComponent(h); } catch (e) { /* keep the raw text */ }
     if (!h) return null;
     var parts = h.split("/");
     var p = parts[0];
-    var v = parts[1] === "edge" ? "edge" : "base";
-    return PROVIDERS[p] ? { p: p, v: v } : null;
+    if (!PROVIDERS[p]) return null;            // #overview, #guides: plain page anchors
+    var v = "base", slug = "";
+    if (parts[1] && VARIANTS[parts[1]]) { v = parts[1]; slug = parts.slice(2).join("/"); }
+    else if (parts[1]) { slug = parts.slice(1).join("/"); }   // #aws/<section> means the baseline
+    return { p: p, v: v, slug: slug };
   }
   function configureMarked() {
     if (window.marked && marked.setOptions) {
@@ -53,21 +76,24 @@
   }
 
   /* ---- rendering ---- */
-  function render(p, v, scroll) {
+  /* opts: { scroll: go to the top of the guide, slug: go to a section,
+             instant: jump rather than glide (used for the first load) } */
+  function render(p, v, opts) {
     if (!PROVIDERS[p]) return;
     if (!VARIANTS[v]) v = "base";
+    opts = opts || {};
     current = { p: p, v: v };
 
     tabs.forEach(function (t) { t.setAttribute("aria-selected", String(t.dataset.p === p)); });
     variantBtns.forEach(function (b) { b.setAttribute("aria-selected", String(b.dataset.v === v)); });
-    document.querySelector(".guide").style.setProperty("--accent", ACCENTS[p]);
+    guidesEl.style.setProperty("--accent", ACCENTS[p]);
 
     var key = p + ":" + v;
-    if (cache[key]) { paint(cache[key], PROVIDERS[p].base, scroll); return; }
+    if (cache[key]) { paint(cache[key], PROVIDERS[p].base, opts); return; }
 
     docEl.innerHTML = '<p class="loading">Loading the ' + PROVIDERS[p].label + " &mdash; " +
       VARIANTS[v].label + " guide&hellip;</p>";
-    tocEl.innerHTML = "";
+    clearToc();
 
     if (location.protocol === "file:") {
       docEl.innerHTML =
@@ -85,74 +111,94 @@
       .then(function (md) {
         var html = window.marked ? marked.parse(md) : md;
         cache[key] = html;
-        paint(html, PROVIDERS[p].base, scroll);
+        // the reader may have moved on while this was loading
+        if (current.p === p && current.v === v) paint(html, PROVIDERS[p].base, opts);
       })
       .catch(function (err) {
         docEl.innerHTML =
           '<div class="notice"><strong>Could not load the guide.</strong> Fetching <code>' +
           PROVIDERS[p].base + "/" + VARIANTS[v].file + "</code> failed (" +
-          String(err.message || err) + "). Make sure the Markdown files sit next to this page.</div>";
+          escapeHtml(String(err.message || err)) + "). Make sure the Markdown files sit next to this page.</div>";
       });
   }
 
-  function paint(html, base, scroll) {
+  function paint(html, base, opts) {
     docEl.innerHTML = html;
     addHeadingIds(docEl);
-    fixPaths(docEl, base);
-    linkVariants(docEl);
+    fixLinks(docEl, base);
     highlight(docEl);
     addCopyButtons(docEl);
-    interceptAnchors(docEl);
     buildToc(docEl);
-    if (scroll) document.getElementById("guides").scrollIntoView({ block: "start", behavior: "smooth" });
+    addHeadingAnchors(docEl);
+    if (opts.slug && goToSection(opts.slug, !opts.instant)) return;
+    if (opts.scroll) guidesEl.scrollIntoView({ block: "start", behavior: motion(!opts.instant) });
   }
 
   function addHeadingIds(root) {
     var seen = {};
     root.querySelectorAll("h1,h2,h3,h4,h5,h6").forEach(function (h) {
-      var id = slugify(h.textContent || "");
+      var text = h.textContent || "";
+      var id = slugify(text);
       if (!id) return;
       if (seen[id] != null) { seen[id]++; id = id + "-" + seen[id]; } else { seen[id] = 0; }
       h.id = id;
+      h.setAttribute("data-title", text.trim());
     });
   }
 
-  function fixPaths(root, base) {
+  /* Every h2-h4 gets a "#" link carrying its full address, so a section can be
+     shared, bookmarked or opened in a new tab. */
+  function addHeadingAnchors(root) {
+    root.querySelectorAll("h2[id], h3[id], h4[id]").forEach(function (h) {
+      var a = document.createElement("a");
+      a.className = "anchor";
+      a.href = hashFor(current.p, current.v, h.id);
+      a.setAttribute("aria-label", "Link to this section: " + titleOf(h));
+      a.textContent = "#";
+      sectionLink(a, h.id);
+      h.appendChild(a);
+    });
+  }
+
+  /* Point links and images at the right place now that the guide lives inside
+     this page rather than in its own folder:
+       #section            -> that section's full address
+       README.md, public-edge.md (+ optional #section) -> the sibling guide, in-app
+       other relative paths -> prefixed with the provider folder
+       absolute URLs        -> open in a new tab */
+  function fixLinks(root, base) {
     root.querySelectorAll("img[src]").forEach(function (img) {
       var s = img.getAttribute("src");
       if (isRelative(s)) img.setAttribute("src", base + "/" + s);
     });
     root.querySelectorAll("a[href]").forEach(function (a) {
-      var h = a.getAttribute("href");
-      if (h && h.charAt(0) === "#") return;
-      if (isRelative(h)) a.setAttribute("href", base + "/" + h);
-      else a.setAttribute("target", "_blank");
-    });
-  }
-
-  /* Links to a sibling guide (README.md / public-edge.md) switch the variant
-     in-app instead of navigating away to the raw Markdown. */
-  function linkVariants(root) {
-    root.querySelectorAll("a[href]").forEach(function (a) {
       var h = a.getAttribute("href") || "";
-      var toEdge = /(^|\/)public-edge\.md$/.test(h);
-      var toBase = /(^|\/)README\.md$/.test(h);
-      if (!toEdge && !toBase) return;
-      a.addEventListener("click", function (e) {
-        e.preventDefault();
-        var v = toEdge ? "edge" : "base";
-        location.hash = hashFor(current.p, v);
-        render(current.p, v, true);
-      });
+      if (h.charAt(0) === "#") {
+        var id = h.slice(1);
+        var target = id ? document.getElementById(id) : null;
+        if (target && root.contains(target)) {
+          a.setAttribute("href", hashFor(current.p, current.v, id));
+          sectionLink(a, id);
+        }
+        return;
+      }
+      var m = /^(?:\.\/)?(README|public-edge)\.md(?:#(.*))?$/.exec(h);
+      if (m) {
+        a.setAttribute("href", hashFor(current.p, m[1] === "README" ? "base" : "edge", m[2] || ""));
+        return;                                  // a plain hash link: the router takes it from here
+      }
+      if (isRelative(h)) a.setAttribute("href", base + "/" + h);
+      else { a.setAttribute("target", "_blank"); a.setAttribute("rel", "noopener"); }
     });
   }
-
   function highlight(root) {
     if (!window.hljs) return;
     root.querySelectorAll("pre code").forEach(function (code) {
       if (/\blanguage-\w/.test(code.className)) {
-        try { hljs.highlightElement(code); } catch (e) { code.classList.add("plain"); }
-      } else { code.classList.add("plain"); }
+        try { hljs.highlightElement(code); } catch (e) { /* fall through to plain */ }
+      }
+      // unlabelled blocks, and languages the bundle doesn't know, stay plain
+      if (!code.classList.contains("hljs")) code.classList.add("plain");
     });
   }
 
@@ -182,45 +228,68 @@
     });
   }
 
-  function interceptAnchors(root) {
-    root.querySelectorAll('a[href^="#"]').forEach(function (a) {
-      a.addEventListener("click", function (e) {
-        var target = document.getElementById(a.getAttribute("href").slice(1));
-        if (target) { e.preventDefault(); target.scrollIntoView({ behavior: "smooth", block: "start" }); }
-      });
+  /* ---- sections ---- */
+  /* Scroll to a section of the guide on screen. Images above it shift it as
+     they load, so wait for those (briefly) before moving. */
+  function goToSection(slug, smooth) {
+    var t = slug ? document.getElementById(slug) : null;
+    if (!t || !docEl.contains(t)) return false;
+    var go = function () {
+      t.scrollIntoView({ behavior: motion(smooth), block: "start" });
+      t.setAttribute("tabindex", "-1");
+      t.focus({ preventScroll: true });        // keyboard and screen-reader users land here too
+    };
+    var pending = Array.prototype.filter.call(docEl.querySelectorAll("img"), function (img) {
+      return !img.complete && (img.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING);
     });
+    if (!pending.length) { go(); return true; }
+    var left = pending.length, fired = false;
+    var fire = function () { if (!fired) { fired = true; go(); } };
+    pending.forEach(function (img) {
+      var one = function () { if (--left === 0) fire(); };
+      img.addEventListener("load", one, { once: true });
+      img.addEventListener("error", one, { once: true });
+    });
+    setTimeout(fire, 1500);
+    return true;
+  }
+
+  /* A click on a section link updates the address (one history entry per
+     jump) and scrolls there. Modified clicks keep their browser meaning. */
+  function sectionLink(a, id) {
+    a.addEventListener("click", function (e) {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      tocMobile.open = false;
+      var h = hashFor(current.p, current.v, id);
+      if (location.hash !== h) history.pushState(null, "", h);
+      goToSection(id, true);
+    });
+  }
+
+  /* ---- table of contents ---- */
+  function clearToc() {
+    if (spy) { spy.disconnect(); spy = null; }
+    tocEl.innerHTML = ""; tocMobileList.innerHTML = "";
+    tocMobile.open = false; tocMobile.hidden = true; tocCurrent.textContent = "";
   }
 
   /* The same list of headings feeds two navs: the sidebar on wide screens and
      the sticky drop-down on narrow ones. */
   function buildToc(root) {
-    var heads = Array.prototype.slice.call(root.querySelectorAll("h2, h3"));
-    if (spy) { spy.disconnect(); spy = null; }
-    tocMobile.open = false;
-    tocCurrent.textContent = "";
-    if (!heads.length) {
-      tocEl.innerHTML = ""; tocMobileList.innerHTML = ""; tocMobile.hidden = true;
-      return;
-    }
+    clearToc();
+    var heads = Array.prototype.slice.call(root.querySelectorAll("h2[id], h3[id]"));
+    if (!heads.length) return;
     var items = "";
     heads.forEach(function (h) {
-      items += '<a class="' + (h.tagName === "H3" ? "h3" : "h2") + '" href="#' + h.id + '">' +
-        escapeHtml(h.textContent) + "</a>";
+      items += '<a class="' + (h.tagName === "H3" ? "h3" : "h2") + '" data-id="' + h.id + '" href="' +
+        hashFor(current.p, current.v, h.id) + '">' + escapeHtml(titleOf(h)) + "</a>";
     });
     tocEl.innerHTML = '<div class="toc-title">On this page</div>' + items;
     tocMobileList.innerHTML = items;
     tocMobile.hidden = false;
     var links = Array.prototype.slice.call(document.querySelectorAll("#toc a, #toc-mobile-list a"));
-    links.forEach(function (a) {
-      a.addEventListener("click", function (e) {
-        var t = document.getElementById(a.getAttribute("href").slice(1));
-        if (!t) return;
-        e.preventDefault();
-        tocMobile.open = false;
-        t.scrollIntoView({ behavior: "smooth", block: "start" });
-        history.replaceState(null, "", hashFor(current.p, current.v));
-      });
-    });
+    links.forEach(function (a) { sectionLink(a, a.getAttribute("data-id")); });
     spyScroll(heads, links);
   }
 
@@ -228,7 +297,7 @@
     if (!("IntersectionObserver" in window)) return;
     var byId = {};
     links.forEach(function (a) {
-      var id = a.getAttribute("href").slice(1);
+      var id = a.getAttribute("data-id");
       (byId[id] = byId[id] || []).push(a);
     });
     // the narrow layout has the drop-down bar under the header, so look lower
@@ -238,39 +307,35 @@
         if (!en.isIntersecting) return;
         links.forEach(function (l) { l.classList.remove("active"); });
         (byId[en.target.id] || []).forEach(function (l) { l.classList.add("active"); });
-        tocCurrent.textContent = en.target.textContent;
+        tocCurrent.textContent = titleOf(en.target);
       });
     }, { rootMargin: "-" + top + "px 0px -70% 0px", threshold: 0 });
     heads.forEach(function (h) { spy.observe(h); });
   }
 
-  function escapeHtml(s) {
-    return s.replace(/[&<>"']/g, function (c) {
-      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
-    });
-  }
-
   /* ---- routing ---- */
+  /* The address is the source of truth: tabs, cards, the header and links
+     inside a guide all just change the hash, and this reacts to it. */
   function onHashChange() {
     var s = parseHash();
-    if (s && (s.p !== current.p || s.v !== current.v)) render(s.p, s.v, true);
+    if (!s) return;
+    if (s.p !== current.p || s.v !== current.v) { render(s.p, s.v, { scroll: true, slug: s.slug }); return; }
+    if (s.slug && goToSection(s.slug, true)) return;
+    guidesEl.scrollIntoView({ block: "start", behavior: motion(true) });
+  }
+  function go(p, v) {
+    var h = hashFor(p, v);
+    if (location.hash === h) onHashChange();   // already there: just bring the guide into view
+    else location.hash = h;
   }
 
   function init() {
     configureMarked();
     tabs.forEach(function (t) {
-      t.addEventListener("click", function () {
-        var p = t.dataset.p;
-        location.hash = hashFor(p, current.v);
-        render(p, current.v, true);
-      });
+      t.addEventListener("click", function () { go(t.dataset.p, current.v); });
     });
     variantBtns.forEach(function (b) {
-      b.addEventListener("click", function () {
-        var v = b.dataset.v;
-        location.hash = hashFor(current.p || "aws", v);
-        render(current.p || "aws", v, true);
-      });
+      b.addEventListener("click", function () { go(current.p || "aws", b.dataset.v); });
     });
     window.addEventListener("hashchange", onHashChange);
     // the narrow-screen drop-down closes on Escape or a tap outside it
@@ -283,8 +348,10 @@
         tocMobile.querySelector("summary").focus();
       }
     });
+    // a deep link goes straight to its guide or section; a bare load keeps the hero
     var s = parseHash();
-    render(s ? s.p : "aws", s ? s.v : "base", !!s);  // deep link scrolls; a bare load keeps the hero
+    if (s) render(s.p, s.v, { scroll: true, slug: s.slug, instant: true });
+    else render("aws", "base", {});
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
