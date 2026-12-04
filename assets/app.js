@@ -20,6 +20,10 @@
 
   var docEl = document.getElementById("doc");
   var tocEl = document.getElementById("toc");
+  var tocMobile = document.getElementById("toc-mobile");
+  var tocMobileList = document.getElementById("toc-mobile-list");
+  var tocCurrent = document.getElementById("toc-current");
+  var spy = null;   // the scroll-spy observer for the guide on screen
   var tabs = Array.prototype.slice.call(document.querySelectorAll(".tab"));
   var variantBtns = Array.prototype.slice.call(document.querySelectorAll(".seg-btn"));
   var cache = {};
@@ -187,21 +191,34 @@
     });
   }
 
+  /* The same list of headings feeds two navs: the sidebar on wide screens and
+     the sticky drop-down on narrow ones. */
   function buildToc(root) {
     var heads = Array.prototype.slice.call(root.querySelectorAll("h2, h3"));
-    if (!heads.length) { tocEl.innerHTML = ""; return; }
-    var html = '<div class="toc-title">On this page</div>';
+    if (spy) { spy.disconnect(); spy = null; }
+    tocMobile.open = false;
+    tocCurrent.textContent = "";
+    if (!heads.length) {
+      tocEl.innerHTML = ""; tocMobileList.innerHTML = ""; tocMobile.hidden = true;
+      return;
+    }
+    var items = "";
     heads.forEach(function (h) {
-      html += '<a class="' + (h.tagName === "H3" ? "h3" : "h2") + '" href="#' + h.id + '">' +
+      items += '<a class="' + (h.tagName === "H3" ? "h3" : "h2") + '" href="#' + h.id + '">' +
         escapeHtml(h.textContent) + "</a>";
     });
-    tocEl.innerHTML = html;
-    var links = Array.prototype.slice.call(tocEl.querySelectorAll("a"));
+    tocEl.innerHTML = '<div class="toc-title">On this page</div>' + items;
+    tocMobileList.innerHTML = items;
+    tocMobile.hidden = false;
+    var links = Array.prototype.slice.call(document.querySelectorAll("#toc a, #toc-mobile-list a"));
     links.forEach(function (a) {
       a.addEventListener("click", function (e) {
         var t = document.getElementById(a.getAttribute("href").slice(1));
-        if (t) { e.preventDefault(); t.scrollIntoView({ behavior: "smooth", block: "start" });
-          history.replaceState(null, "", hashFor(current.p, current.v)); }
+        if (!t) return;
+        e.preventDefault();
+        tocMobile.open = false;
+        t.scrollIntoView({ behavior: "smooth", block: "start" });
+        history.replaceState(null, "", hashFor(current.p, current.v));
       });
     });
     spyScroll(heads, links);
@@ -209,17 +226,22 @@
 
   function spyScroll(heads, links) {
     if (!("IntersectionObserver" in window)) return;
-    var map = {};
-    links.forEach(function (a) { map[a.getAttribute("href").slice(1)] = a; });
-    var io = new IntersectionObserver(function (entries) {
+    var byId = {};
+    links.forEach(function (a) {
+      var id = a.getAttribute("href").slice(1);
+      (byId[id] = byId[id] || []).push(a);
+    });
+    // the narrow layout has the drop-down bar under the header, so look lower
+    var top = window.matchMedia("(max-width: 960px)").matches ? 124 : 80;
+    spy = new IntersectionObserver(function (entries) {
       entries.forEach(function (en) {
-        if (en.isIntersecting) {
-          links.forEach(function (l) { l.classList.remove("active"); });
-          if (map[en.target.id]) map[en.target.id].classList.add("active");
-        }
+        if (!en.isIntersecting) return;
+        links.forEach(function (l) { l.classList.remove("active"); });
+        (byId[en.target.id] || []).forEach(function (l) { l.classList.add("active"); });
+        tocCurrent.textContent = en.target.textContent;
       });
-    }, { rootMargin: "-80px 0px -70% 0px", threshold: 0 });
-    heads.forEach(function (h) { io.observe(h); });
+    }, { rootMargin: "-" + top + "px 0px -70% 0px", threshold: 0 });
+    heads.forEach(function (h) { spy.observe(h); });
   }
 
   function escapeHtml(s) {
@@ -251,6 +273,16 @@
       });
     });
     window.addEventListener("hashchange", onHashChange);
+    // the narrow-screen drop-down closes on Escape or a tap outside it
+    document.addEventListener("click", function (e) {
+      if (tocMobile.open && !tocMobile.contains(e.target)) tocMobile.open = false;
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && tocMobile.open) {
+        tocMobile.open = false;
+        tocMobile.querySelector("summary").focus();
+      }
+    });
     var s = parseHash();
     render(s ? s.p : "aws", s ? s.v : "base", !!s);  // deep link scrolls; a bare load keeps the hero
   }

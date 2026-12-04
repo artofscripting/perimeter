@@ -110,6 +110,11 @@
 
         <div class="guide-layout">
           <aside class="toc" id="toc"></aside>
+          <!-- narrow screens: the sidebar is replaced by this sticky drop-down -->
+          <details class="toc-mobile" id="toc-mobile" hidden>
+            <summary><span class="label">On this page</span><span class="current" id="toc-current"></span></summary>
+            <nav id="toc-mobile-list" aria-label="On this page"></nav>
+          </details>
           <article class="markdown-body" id="doc"></article>
         </div>
       </div>

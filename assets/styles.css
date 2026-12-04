@@ -151,6 +151,39 @@ figure.diagram figcaption { color: var(--muted); font-size: .88rem; text-align: 
 .toc a.h3 { padding-left: 22px; font-size: .85rem; }
 .toc a.active { color: var(--accent); border-left-color: var(--accent); background: var(--accent-soft); border-radius: 0 6px 6px 0; }
 
+/* Narrow screens: the sidebar gives way to a sticky "On this page" bar that
+   drops the same list down over the guide. */
+.toc-mobile { display: none; }
+@media (max-width: 960px) {
+  html { scroll-padding-top: 124px; }
+  .guide-layout { row-gap: 18px; }
+  .toc-mobile {
+    display: block; position: sticky; top: 60px; z-index: 40;
+    margin: 0 -24px; padding: 0 24px;
+    background: var(--bg); border-bottom: 1px solid var(--border);
+  }
+  .toc-mobile[hidden] { display: none; }
+  .toc-mobile summary {
+    display: flex; align-items: center; gap: 10px; padding: 12px 0;
+    cursor: pointer; list-style: none; font-size: .9rem; font-weight: 700; color: var(--heading);
+  }
+  .toc-mobile summary::-webkit-details-marker { display: none; }
+  .toc-mobile summary::after { content: "\25BE"; margin-left: auto; color: var(--muted); transition: transform .15s ease; }
+  .toc-mobile[open] summary::after { transform: rotate(180deg); }
+  .toc-mobile .label { flex: none; }
+  .toc-mobile .current { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-weight: 600; }
+  .toc-mobile .current:not(:empty)::before { content: "\00B7\00A0"; }
+  .toc-mobile nav {
+    position: absolute; left: 0; right: 0; top: 100%;
+    max-height: 60vh; overflow: auto; padding: 6px 24px 14px;
+    background: var(--bg); border-bottom: 1px solid var(--border); box-shadow: var(--shadow);
+  }
+  .toc-mobile nav a { display: block; padding: 8px 10px; color: var(--muted); border-left: 2px solid transparent; font-size: .92rem; }
+  .toc-mobile nav a:hover { color: var(--text); text-decoration: none; }
+  .toc-mobile nav a.h3 { padding-left: 24px; font-size: .88rem; }
+  .toc-mobile nav a.active { color: var(--accent); border-left-color: var(--accent); background: var(--accent-soft); border-radius: 0 6px 6px 0; }
+}
+
 /* ---------- Rendered markdown ---------- */
 .markdown-body { min-width: 0; }
 .markdown-body > :first-child { margin-top: 0; }
