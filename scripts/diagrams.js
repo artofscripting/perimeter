@@ -264,6 +264,14 @@ export const buildDiagrams = (o = {}) => [
     endpoints: { title: "Private access", lines: ["Private Service Connect", "Service Access peering", "Cloud DNS private zone"] },
     services: { title: "Google services", lines: ["Cloud SQL (private)", "Secret Manager", "VPC-SC guarded"] }
   }, o)]
-];
+].map(([file, target, spec]) => {
+  const title = o.systemName || spec.title, subtitle = o.summary || spec.subtitle;
+  return [file, target, {
+    ...spec,
+    ...(o.systemName ? { title: o.systemName, titleMax: 920 } : {}),
+    ...(o.summary ? { subtitle: o.summary, subtitleMax: 920 } : {}),
+    ...(o.systemName || o.summary ? { ariaLabel: [title, subtitle].filter(Boolean).join(". ") } : {})
+  }];
+});
 
 export const diagrams = buildDiagrams();

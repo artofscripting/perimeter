@@ -48,7 +48,9 @@ guides at once and takes you to the matching section.
 
 **Your values**, above the guide, takes your real ranges, regions, project and
 hostname once and rewrites every command with them, marking each place it
-changed. Known networks are a list of **one or more** IPs or CIDRs: **Add
+changed. **System Name and Summary** lets you replace the headings in the cloud
+diagrams; leave a field blank to keep that guide's default. This changes
+diagrams only. Known networks are a list of **one or more** IPs or CIDRs: **Add
 network** appends a row, the **×** beside a row removes it (at least one stays).
 Each row can also take a **name** (such as "Branch office"). The name labels that
 network in the diagrams and replaces the guides' example names ("HQ office",

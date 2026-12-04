@@ -76,8 +76,8 @@ export function render(spec, theme, icons) {
     `<g class="card"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12" fill="${fill}" stroke="${stroke}" stroke-width="${width}" filter="url(#shadow)"/>${tint ? `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12" fill="${accent}" fill-opacity="${tint}"/>` : ""}${body}</g>`;
 
   out.push(`<rect width="${spec.width}" height="${spec.height}" fill="${c.bg}"/>`);
-  out.push(text(40, 46, spec.title, { size: 24, weight: 700, color: c.title }));
-  out.push(text(40, 72, spec.subtitle, { size: 14, color: c.subtitle }));
+  out.push(text(40, 46, spec.title, { size: 24, weight: 700, color: c.title, max: spec.titleMax }));
+  out.push(text(40, 72, spec.subtitle, { size: 14, color: c.subtitle, max: spec.subtitleMax }));
 
   for (const item of spec.items) {
     const { x, y, w } = item;
@@ -209,5 +209,5 @@ export function render(spec, theme, icons) {
   const markers = Object.entries(edgeColor).map(([kind, color]) =>
     `<marker id="arrow-${kind}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${color}"/></marker>`).join("");
   const defs = `<defs>${markers}<filter id="shadow" x="-10%" y="-10%" width="120%" height="140%"><feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="${c.shadow}"/></filter></defs>`;
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${spec.width}" height="${spec.height}" viewBox="0 0 ${spec.width} ${spec.height}" font-family="${font}" role="img" aria-label="${esc(spec.title)}"><title>${esc(spec.title)}</title>${defs}${out.join("")}</svg>\n`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${spec.width}" height="${spec.height}" viewBox="0 0 ${spec.width} ${spec.height}" font-family="${font}" role="img" aria-label="${esc(spec.ariaLabel ?? spec.title)}"><title>${esc(spec.title)}</title>${defs}${out.join("")}</svg>\n`;
 }

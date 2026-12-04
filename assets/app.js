@@ -235,6 +235,8 @@
      (scripts/diagram-browser.js), and then the values are swapped in. */
   function layoutOptions() {
     var o = {}, signIn = idpById(values.idp);
+    if (values.systemName) o.systemName = values.systemName;
+    if (values.summary) o.summary = values.summary;
     if (values.ubuntu === false) o.ubuntu = false;
     if (values.ubuntuName) o.ubuntuName = values.ubuntuName;
     if (values.workloads) o.workloads = values.workloads;
@@ -244,6 +246,8 @@
   }
   function diagramAlt(text) {
     var o = layoutOptions() || {};
+    if (o.systemName) text = "System: " + o.systemName + ". " + text;
+    if (o.summary) text += ". Summary: " + o.summary;
     if (o.ubuntu === false) text = text.replace(/(a )?secure Ubuntu VM, /, "");
     else if (o.ubuntuName) text = text.replace("secure Ubuntu VM", "secure Ubuntu VM (" + o.ubuntuName + ")");
     if (o.workloads) text += ". Private workloads: " + o.workloads.join(", ");
@@ -489,6 +493,13 @@
       return { error: "Use letters, digits, spaces and . _ , : ( ) / & + @ " + (diagramOnly ? "\u00b7 " : "") + "- only, starting with a letter or digit." };
     return { value: v };
   }
+  function checkDiagramText(raw, max) {
+    var value = raw.replace(/\s+/g, " ").trim();
+    if (value.length > max) return { error: "Keep the text to " + max + " characters or fewer." };
+    if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/.test(value))
+      return { error: "Remove control characters." };
+    return { value: value };
+  }
   function checkPattern(re, message) {
     return function (raw) { return re.test(raw) ? { value: raw } : { error: message }; };
   }
@@ -600,6 +611,11 @@
     });
     if (typeof raw.idp === "string" && idpById(raw.idp)) out.idp = raw.idp;
     if (raw.ubuntu === false) out.ubuntu = false;
+    ["systemName", "summary"].forEach(function (key) {
+      if (typeof raw[key] !== "string") return;
+      var r = checkDiagramText(raw[key], key === "systemName" ? 60 : 120);
+      if (r.value) out[key] = r.value;
+    });
     var ubuntuName = typeof raw.ubuntuName === "string" ? checkName(raw.ubuntuName, true) : {};
     if (ubuntuName.value) out.ubuntuName = ubuntuName.value;
     var workloads = cleanWorkloads(raw.workloads);
@@ -761,7 +777,7 @@
     badge.hidden = !count; badge.textContent = count ? String(count) : "";
     note.hidden = !count;
     document.getElementById("values-note-text").textContent = count
-      ? "Commands and diagrams show " + (count === 1 ? "one value of yours" : count + " values of yours") + "; in commands they are highlighted."
+      ? (count === 1 ? "One of your values is active" : count + " of your values are active") + "; command changes are highlighted. System Name and Summary apply to diagrams only."
       : "";
     document.querySelectorAll("figure.diagram img").forEach(function (img) {
       if (!img.closest("#doc")) personalizeDiagram(img);   // the overview; guide diagrams repaint with the guide
@@ -770,7 +786,7 @@
 
   function initValues() {
     var dialog = document.getElementById("values-dialog"), form = document.getElementById("values-form");
-    var holder = document.getElementById("values-fields"), groups = {}, rows = [], nets = [], netBox, addBtn;
+    var holder = document.getElementById("values-fields"), groups = {}, rows = [], nets = [], netBox, addBtn, customTexts = [];
     if (!dialog || !dialog.showModal) {            // very old browser: hide the feature rather than half-work
       document.getElementById("values-open").hidden = true;
       return;
@@ -827,6 +843,19 @@
       legend.textContent = title; set.appendChild(legend); holder.appendChild(set);
       return set;
     }
+    var systemSet = fieldset("System Name and Summary");
+    hintFor(systemSet, "val-system-hint", "Set a title and summary for the system shown in the cloud diagrams. Leave either blank to keep that guide's default. These values change diagrams only, not commands.");
+    [["systemName", "System Name", "My private cloud"], ["summary", "Summary", "Private workloads and services behind controlled access."]]
+      .forEach(function (item) {
+        var max = item[0] === "systemName" ? 60 : 120;
+        var entry = makeRow("val-" + item[0], item[1], item[2]);
+        entry.input.name = item[0]; entry.input.maxLength = max;
+        entry.input.setAttribute("aria-describedby", entry.msg.id + " val-system-hint");
+        entry.max = max;
+        entry.input.addEventListener("input", function () { judgeCustomText(entry); });
+        systemSet.appendChild(entry.row); customTexts.push(entry);
+      });
+    holder.insertBefore(systemSet, holder.firstChild);
     var signInSet = fieldset("Sign-in (edge guides)");
     hintFor(signInSet, "val-idp-hint", "The identity provider your users sign in with. It fills the OIDC sign-in examples " +
       "in the public-edge guides with its issuer and endpoints (the guides' example is Okta) and names it in the edge " +
@@ -967,6 +996,11 @@
       if (error) entry.input.setAttribute("aria-invalid", "true"); else entry.input.removeAttribute("aria-invalid");
       entry.msg.textContent = error || note || "";
     }
+    function judgeCustomText(entry) {
+      var r = checkDiagramText(entry.input.value, entry.max);
+      showResult(entry, r.error);
+      return r.error ? null : r.value;
+    }
     /* returns the value to store ("" for the example), or null when invalid */
     function judge(entry) {
       var raw = entry.input.value.trim();
@@ -1000,6 +1034,10 @@
     }
     function fill() {
       rows.forEach(function (entry) { entry.input.value = values[entry.f.key] || ""; judge(entry); });
+      customTexts.forEach(function (entry) {
+        entry.input.value = values[entry.input.name] || "";
+        judgeCustomText(entry);
+      });
       nets.slice().forEach(function (entry) { entry.row.remove(); });
       nets = [];
       var names = values.netNames || (values.cidrs ? [] : NETS.labels);
@@ -1029,6 +1067,11 @@
         var v = judge(entry);
         if (v === null) { firstBad = firstBad || entry.input; return; }
         if (v) next[entry.f.key] = v;
+      });
+      customTexts.forEach(function (entry) {
+        var v = judgeCustomText(entry);
+        if (v === null) { firstBad = firstBad || entry.input; return; }
+        if (v) next[entry.input.name] = v;
       });
       if (idpById(idpSelect.value)) next.idp = idpSelect.value;
       if (!ubuntuBox.checked) next.ubuntu = false;

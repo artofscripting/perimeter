@@ -71,7 +71,8 @@ test("diagram labels stay inside their cards and the canvas", { timeout: 60000 }
       { workloads: ["A very long workload name, 32 ch", "b", "c", "d", "e", "f", "g"], ubuntu: false, idp: "Amazon Cognito" },
       { workloads: ["Payroll API"], ubuntuName: "Ubuntu jump host with long name" },
       { services: ["Orders database", "Document storage", "App secrets", "Event queue"] },
-      { services: ["A very long managed service name", "b", "c", "d", "e"], workloads: ["x", "y", "z", "w", "v"], ubuntu: false }];
+      { services: ["A very long managed service name", "b", "c", "d", "e"], workloads: ["x", "y", "z", "w", "v"], ubuntu: false },
+      { systemName: "Northstar production platform", summary: "Private services for secure application delivery." }];
     for (const options of variants) {
       for (const [, target, spec] of buildDiagrams(options).slice(1)) {
         await page.setContent(render(spec, "dark", icons));
@@ -103,6 +104,8 @@ test("diagram labels stay inside their cards and the canvas", { timeout: 60000 }
         if (options.workloads?.length > 4) assert(problems.text.includes(`+${options.workloads.length - 3} more`), `${label}: counts the rest`);
         for (const name of (options.services ?? []).slice(0, 3)) assert(problems.text.includes(name), `${label}: shows ${name}`);
         if (options.services?.length > 4) assert(problems.text.includes(`+${options.services.length - 3} more`), `${label}: counts the other services`);
+        if (options.systemName) assert(problems.text.includes(options.systemName), `${label}: replaces the system title`);
+        if (options.summary) assert(problems.text.includes(options.summary), `${label}: replaces the diagram summary`);
         if (options.ubuntuName && options.ubuntu !== false) assert(problems.text.includes(options.ubuntuName), label);
         if (target.endsWith("public-edge") && options.idp) assert(problems.text.includes(options.idp), `${label}: names the IdP`);
       }
@@ -284,7 +287,7 @@ test("site diagrams preserve themes, print, mobile, values, search and error fal
     assert.equal(await page.$eval("#val-net-2-name", (input) => input.value), "Lab (west)", "names come back into the dialog");
     await page.click("#values-close");
 
-    await page.evaluate(() => localStorage.setItem("perimeter.values.v1", JSON.stringify({ idp: "entra", ubuntu: false, workloads: ["Payroll API", "Billing worker"], services: ["Orders database", "App secrets"] })));
+    await page.evaluate(() => localStorage.setItem("perimeter.values.v1", JSON.stringify({ systemName: "Northstar production platform", summary: "Private services for secure application delivery.", idp: "entra", ubuntu: false, workloads: ["Payroll API", "Billing worker"], services: ["Orders database", "App secrets"] })));
     const docDiagrams = () => page.waitForFunction(() => [...document.querySelectorAll("#doc figure.diagram img")].every((image) => image.src.startsWith("data:") && image.complete));
     for (const [route, issuer] of [
       ["#aws/edge", '"AuthorizationEndpoint": "https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/authorize"'],
@@ -303,16 +306,24 @@ test("site diagrams preserve themes, print, mobile, values, search and error fal
         assert(!svg.includes("Ubuntu 24.04") && !alt.includes("Ubuntu"), `${route} leaves the Ubuntu VM out`);
         assert(alt.includes("Private workloads: Payroll API, Billing worker"), `${route} alt text lists workloads`);
         assert(svg.includes("Orders database") && svg.includes("App secrets") && alt.includes("Managed services: Orders database, App secrets"), `${route} diagram lists the managed services`);
+        assert(svg.includes("Northstar production platform") && svg.includes("Private services for secure application delivery."), `${route} diagram shows the system name and summary`);
+        assert(alt.includes("System: Northstar production platform") && alt.includes("Summary: Private services for secure application delivery."), `${route} alt text describes the custom heading`);
       }
       assert.deepEqual(await page.evaluate(() => window.cspErrors), [], route);
     }
     await page.click("#values-open");
+    assert.equal(await page.$eval("#val-systemName", (input) => input.value), "Northstar production platform");
+    assert.equal(await page.$eval("#val-summary", (input) => input.value), "Private services for secure application delivery.");
     assert.equal(await page.$eval("#val-idp", (select) => select.value), "entra");
     assert.equal(await page.$eval("#val-ubuntu", (box) => box.checked), false);
     assert(await page.$eval("#val-ubuntu-name", (input) => input.disabled), "the name waits for the VM to be included");
     assert.equal(await page.$$eval("#values-fields .field.wl", (rows) => rows.length), 4);
     assert.equal(await page.$eval("#val-svc-2", (input) => input.value), "App secrets");
     await page.select("#val-idp", "okta");
+    await page.click("#val-systemName", { clickCount: 3 });
+    await page.type("#val-systemName", "Project Atlas");
+    await page.click("#val-summary", { clickCount: 3 });
+    await page.type("#val-summary", "Private data services for engineering.");
     await page.click("#val-ubuntu");
     await page.type("#val-ubuntu-name", "Build runner");
     await page.click("#values-add-wl");
@@ -329,10 +340,10 @@ test("site diagrams preserve themes, print, mobile, values, search and error fal
     await page.type("#val-svc-2", "Pub/Sub \u00b7 events");
     await page.click('#values-form button[type="submit"]');
     const options = await page.evaluate(() => JSON.parse(localStorage.getItem("perimeter.values.v1")));
-    assert.deepEqual(options, { idp: "okta", ubuntuName: "Build runner", workloads: ["Billing worker", "Batch jobs"], services: ["Orders database", "Pub/Sub \u00b7 events"] });
+    assert.deepEqual(options, { systemName: "Project Atlas", summary: "Private data services for engineering.", idp: "okta", ubuntuName: "Build runner", workloads: ["Billing worker", "Batch jobs"], services: ["Orders database", "Pub/Sub \u00b7 events"] });
     await docDiagrams();
     const rerendered = await page.$eval("#doc figure.diagram img", (image) => decodeURIComponent(image.src.split(",")[1]));
-    assert(rerendered.includes("Build runner") && rerendered.includes("Batch jobs") && rerendered.includes("Pub/Sub \u00b7 events") && !rerendered.includes("Payroll API") && !rerendered.includes("App secrets"), "diagram follows the dialog");
+    assert(rerendered.includes("Project Atlas") && rerendered.includes("Private data services for engineering.") && rerendered.includes("Build runner") && rerendered.includes("Batch jobs") && rerendered.includes("Pub/Sub \u00b7 events") && !rerendered.includes("Payroll API") && !rerendered.includes("App secrets"), "diagram follows the dialog");
     assert(await page.$eval("#doc", (doc) => [...doc.querySelectorAll(".val")].some((value) => value.textContent === "https://<your-org>.okta.com/oauth2/default")));
     await page.evaluate(() => localStorage.removeItem("perimeter.values.v1"));
     await page.reload({ waitUntil: "networkidle0" });
