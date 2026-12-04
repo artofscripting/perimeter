@@ -16,6 +16,9 @@ This guide builds an Azure environment where:
    (Azure Private Link)** and resolve to private IPs via **Private DNS Zones**.
    Their own service firewalls deny public network access.
 
+The same known set also gates the Azure portal and API, which no network rule
+covers: see [Lock the portal and API to the allowlist](#lock-the-portal-and-api-to-the-allowlist).
+
 > **No CLI access?** Every step below has a click-by-click equivalent in
 > [Doing it by hand (Azure portal)](#doing-it-by-hand-azure-portal).
 
@@ -294,6 +297,64 @@ az policy assignment create --name deny-public-ip \
   --policy "83a86a26-fd1f-447c-b59d-e51f44264114"   # "Network interfaces should not have public IPs"
 ```
 
+### Lock the portal and API to the allowlist
+
+NSGs and Private Link decide which packets reach your resources. The Azure
+portal, CLI and Resource Manager API are a separate door: with valid credentials
+they work from anywhere. **Microsoft Entra Conditional Access** closes it. Define
+the known ranges as a *named location*, then block Azure management sign-ins
+from everywhere else. Conditional Access needs Microsoft Entra ID P1 or P2.
+
+Entra cannot read the IP Group, so the ranges are entered again here: update
+both when the allowlist changes. Conditional Access is managed through Microsoft
+Graph rather than `az`, so the scripted route is Microsoft Graph PowerShell:
+
+```powershell
+# Install-Module Microsoft.Graph     (run as a Conditional Access Administrator)
+Connect-MgGraph -Scopes "Policy.ReadWrite.ConditionalAccess","Policy.Read.All","Application.Read.All"
+
+# 1. The known networks, as a trusted named location
+$location = New-MgIdentityConditionalAccessNamedLocation -BodyParameter @{
+  "@odata.type" = "#microsoft.graph.ipNamedLocation"
+  displayName   = "Perimeter known networks"
+  isTrusted     = $true
+  ipRanges      = @(
+    @{ "@odata.type" = "#microsoft.graph.iPv4CidrRange"; cidrAddress = "203.0.113.0/24" },
+    @{ "@odata.type" = "#microsoft.graph.iPv4CidrRange"; cidrAddress = "198.51.100.7/32" },
+    @{ "@odata.type" = "#microsoft.graph.iPv4CidrRange"; cidrAddress = "192.0.2.10/32" }
+  )
+}
+
+# 2. Block Azure management (portal, CLI, PowerShell, Resource Manager) from
+#    anywhere else. It starts in report-only mode: read the sign-in logs, then
+#    change state to "enabled".
+New-MgIdentityConditionalAccessPolicy -BodyParameter @{
+  displayName = "Block Azure management outside known networks"
+  state       = "enabledForReportingButNotEnforced"
+  conditions  = @{
+    users          = @{ includeUsers = @("All"); excludeGroups = @("<emergency-access-group-object-id>") }
+    applications   = @{ includeApplications = @("797f4846-ba00-4fd7-ba43-dac1f8f63013") }   # Windows Azure Service Management API
+    clientAppTypes = @("all")
+    locations      = @{ includeLocations = @("All"); excludeLocations = @($location.Id) }
+  }
+  grantControls = @{ operator = "OR"; builtInControls = @("block") }
+}
+```
+
+> **This policy can lock out the whole tenant.** Exclude a group that holds
+> your emergency-access accounts, start in report-only mode, read the sign-in
+> logs, and only then switch the policy on. The target also covers the Microsoft
+> Entra admin center, so a mistake has to be fixed from an allowed address or
+> from an excluded account.
+>
+> Three limits to know. It applies to people: service principals need
+> Conditional Access for workload identities, and managed identities are never
+> covered, so keep their role assignments narrow. It is checked when a token is
+> issued: turn on **Strictly enforce location policies** under *Session* if a
+> token must stop working the moment it leaves the allowlist. And Entra sees
+> IPv6 when the client has it, so list your IPv6 egress ranges beside the IPv4
+> ones.
+
 ---
 
 ## 7. Verify the perimeter
@@ -314,6 +375,10 @@ curl -m 5 https://example.com                             # expect timeout
 # 4. The storage/SQL firewall rejects public access:
 az storage blob list --account-name <storage-name> -c x --auth-mode login
 #   from outside the VNet -> 403 / network-restricted
+
+# 5. Once the Conditional Access policy is on, management sign-in is refused
+#    outside the known networks. From a non-allowlisted machine:
+az login                                                  # blocked (AADSTS53003)
 ```
 
 ---
@@ -388,14 +453,29 @@ no CLI.
     public IPs*, *Storage accounts should disable public network access*,
     *Azure SQL … disable public network access*, *Subnets should be associated
     with a Network Security Group* → **Assign**.
+13. **Microsoft Entra admin center ▸ Entra ID ▸ Conditional Access ▸ Named
+    locations ▸ IP ranges location** → name `Perimeter known networks`, tick
+    **Mark as trusted location**, add `203.0.113.0/24`, `198.51.100.7/32`,
+    `192.0.2.10/32` (and your IPv6 egress ranges) → **Create**.
+14. **Conditional Access ▸ Policies ▸ New policy** → name `Block Azure management
+    outside known networks`. **Users**: include *All users*, exclude your
+    emergency-access group. **Target resources ▸ Resources (formerly cloud
+    apps)**: select **Windows Azure Service Management API**. **Network**:
+    Configure *Yes*, include *Any network or location*, exclude *Selected
+    networks and locations* → `Perimeter known networks`. **Grant**: **Block
+    access**. Set **Enable policy** to **Report-only** → **Create**. Read the
+    sign-in logs for a few days, then switch it to **On**.
 
 ### G. Verify in the portal
-13. **VM ▸ Networking** → **no public IP**, NIC is on `nsg-app`.
-14. **nsg-app ▸ Inbound rules** → sources are your CIDRs only; deny-all present.
-15. **Storage / SQL ▸ Networking** → **Public network access = Disabled**;
+15. **VM ▸ Networking** → **no public IP**, NIC is on `nsg-app`.
+16. **nsg-app ▸ Inbound rules** → sources are your CIDRs only; deny-all present.
+17. **Storage / SQL ▸ Networking** → **Public network access = Disabled**;
     **Private endpoint ▸ Connection state = Approved**.
-16. **Private DNS zones ▸ privatelink.\*.…** → an **A record** maps the service
+18. **Private DNS zones ▸ privatelink.\*.…** → an **A record** maps the service
     to a `10.0.2.x` address.
+19. **Conditional Access ▸ Sign-in logs** → a sign-in to Azure management from
+    outside the known networks shows the policy result **Failure** (or
+    **Report-only: Failure** before you switch it on).
 
 ---
 
@@ -407,6 +487,7 @@ no CLI.
 - [ ] Every PaaS service has `publicNetworkAccess=Disabled` and a Private Endpoint in `snet-pe`.
 - [ ] A Private DNS Zone is linked to the VNet for each service so hostnames resolve privately.
 - [ ] Azure Policy denies public IPs and public service access.
+- [ ] Conditional Access blocks Azure management sign-ins outside the known networks; emergency-access accounts are excluded and tested.
 - [ ] Verification §7 passes from both an allowlisted and a non-allowlisted source.
 
 ---

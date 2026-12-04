@@ -17,6 +17,9 @@ This guide builds a Google Cloud environment where:
    **VPC Service Controls** draws a control-plane perimeter so data can't be
    pulled to the public internet even with valid credentials.
 
+The same known set also gates the Google Cloud console and APIs, which no
+firewall rule covers: see [Lock the console and APIs to the allowlist](#lock-the-console-and-apis-to-the-allowlist).
+
 > **No CLI access?** Every step below has a click-by-click equivalent in
 > [Doing it by hand (Google Cloud console)](#doing-it-by-hand-google-cloud-console).
 
@@ -270,8 +273,42 @@ gcloud access-context-manager levels create known-ips \
   --policy=<ACCESS_POLICY_ID>
 ```
 
-Then require `known-ips` on the perimeter's ingress policy. Now API access is
-restricted to the same known set as the network.
+Attach the level to the perimeter, so calls to the restricted services that
+come from outside it are admitted only from the known ranges:
+
+```bash
+gcloud access-context-manager perimeters update perimeter-prod \
+  --add-access-levels=known-ips --policy=<ACCESS_POLICY_ID>
+```
+
+### Lock the console and APIs to the allowlist
+
+The perimeter only guards the services it lists. To gate the Google Cloud
+console and every Google Cloud API, `gcloud` included, bind the same access
+level to the group your administrators sign in with:
+
+```bash
+# The binding takes the group's ID rather than its address
+GROUP_ID=$(gcloud identity groups describe <admins-group@example.com> \
+  --format='value(name)' | cut -d/ -f2)
+
+gcloud access-context-manager cloud-bindings create \
+  --group-key="$GROUP_ID" \
+  --level=accessPolicies/<ACCESS_POLICY_ID>/accessLevels/known-ips \
+  --organization=<ORG_ID>
+```
+
+Members of that group can then use the console and the APIs only from the known
+ranges. Creating a binding needs the Cloud Access Binding Admin role
+(`roles/accesscontextmanager.gcpAccessAdmin`) on the organization.
+
+> **A binding can lock administrators out.** Keep at least one organization
+> administrator in a group that has no binding, and try the level on a small
+> test group before the real one.
+>
+> A binding applies to the people in the group. Workloads that authenticate as
+> service accounts are governed by the VPC Service Controls perimeter instead,
+> so list every service that holds data there.
 
 ---
 
@@ -334,6 +371,10 @@ curl -m 5 https://example.com                  # expect timeout (egress denied)
 # 4. Cloud SQL has no public endpoint:
 gcloud sql instances describe sql-perimeter \
   --format='value(ipAddresses[].type)'         # PRIVATE only, no PRIMARY/public
+
+# 5. The console and APIs refuse a bound administrator outside the known
+#    networks. From a non-allowlisted machine:
+gcloud projects list                           # expect access denied by policy
 ```
 
 ---
@@ -437,14 +478,20 @@ bar).
     allowlist CIDRs, and require it on the perimeter's ingress policy.
 13. **IAM & Admin ▸ Organization policies** → enforce `compute.vmExternalIpAccess`
     (deny), `sql.restrictPublicIp`, `storage.publicAccessPrevention`.
+14. **Security ▸ Chrome Enterprise Premium** → in the section for securing the
+    Google Cloud console and APIs choose **Manage access** → add your
+    administrators' group and select the `known-ips` access level. Leave one
+    administrators' group without a binding as the way back in.
 
 ### G. Verify in the console
-14. **Compute Engine ▸ VM ▸ (instance) ▸ Details** → **External IP = None**.
-15. **VPC network ▸ Firewall** → `allow-allowlist-mgmt` sources are your CIDRs;
+15. **Compute Engine ▸ VM ▸ (instance) ▸ Details** → **External IP = None**.
+16. **VPC network ▸ Firewall** → `allow-allowlist-mgmt` sources are your CIDRs;
     `deny-all-ingress` present.
-16. **SQL ▸ (instance) ▸ Connections** → **Public IP** off, a Private IP assigned.
-17. **Cloud DNS ▸ googleapis** → the A/CNAME records exist; **VPC Service
+17. **SQL ▸ (instance) ▸ Connections** → **Public IP** off, a Private IP assigned.
+18. **Cloud DNS ▸ googleapis** → the A/CNAME records exist; **VPC Service
     Controls** shows the perimeter enforced.
+19. Sign in as a bound administrator from a network outside the allowlist: the
+    console refuses access.
 
 ---
 
@@ -457,6 +504,7 @@ bar).
 - [ ] Google APIs reached via restricted VIP + private DNS and/or a PSC endpoint.
 - [ ] Cloud SQL (and peers) created with `--no-assign-ip` over Private Service Access.
 - [ ] A **VPC Service Controls** perimeter wraps the services, gated by an access level built from the same known IPs.
+- [ ] The same access level is bound to the administrators' group for the console and APIs, with one admin group left unbound as the way back in.
 - [ ] Org Policy forbids external IPs and public SQL / bucket access.
 - [ ] Verification §7 passes from both an allowlisted and a non-allowlisted source.
 

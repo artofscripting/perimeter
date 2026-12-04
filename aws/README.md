@@ -15,6 +15,9 @@ This guide builds an AWS environment where:
    endpoints / PrivateLink and resolve to private IPs. Nothing egresses to a
    public service endpoint over the internet.
 
+The same known set also gates the AWS console and API, which no network rule
+covers: see [Lock the console and API to the allowlist](#lock-the-console-and-api-to-the-allowlist).
+
 > **No CLI access?** Every step below has a click-by-click equivalent in
 > [Doing it by hand (web console)](#doing-it-by-hand-web-console).
 
@@ -319,6 +322,85 @@ aws ec2 revoke-security-group-ingress --group-id "$DEFAULT_SG" \
   --protocol -1 --source-group "$DEFAULT_SG" 2>/dev/null || true
 ```
 
+### Lock the console and API to the allowlist
+
+Security groups decide which packets reach your workloads. The AWS console and
+API are a separate door: with valid credentials they work from anywhere unless
+IAM says otherwise. Close it with a deny policy that admits a request only when
+it comes from the known ranges, from inside the VPC, or from an AWS service
+acting for you.
+
+IAM cannot reference a prefix list, so the policy carries the ranges itself.
+Generate it from the prefix list, so the list stays the one place you edit:
+
+```bash
+CIDRS=$(aws ec2 get-managed-prefix-list-entries --prefix-list-id "$ALLOWLIST_ID" \
+  --query 'Entries[].Cidr' --output json)
+
+cat > known-networks-only.json <<JSON
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Sid": "DenyOutsideKnownNetworks",
+    "Effect": "Deny",
+    "Action": "*",
+    "Resource": "*",
+    "Condition": {
+      "NotIpAddressIfExists":    { "aws:SourceIp": $CIDRS },
+      "StringNotEqualsIfExists": { "aws:SourceVpc": "$VPC_ID" },
+      "BoolIfExists":            { "aws:ViaAWSService": "false" },
+      "ArnNotLikeIfExists":      { "aws:PrincipalArn": [
+        "arn:aws:iam::*:role/aws-service-role/*",
+        "arn:aws:iam::*:role/perimeter-break-glass"
+      ] }
+    }
+  }]
+}
+JSON
+```
+
+The deny applies only when every condition holds, so a request escapes it by
+meeting any one of them:
+
+| Condition           | What it lets through                                                              |
+| ------------------- | --------------------------------------------------------------------------------- |
+| `aws:SourceIp`      | Calls from a public address in the allowlist                                      |
+| `aws:SourceVpc`     | Calls made inside the VPC through its endpoints, which carry no public address    |
+| `aws:ViaAWSService` | Calls an AWS service makes on your behalf, such as CloudFormation building a stack |
+| `aws:PrincipalArn`  | Service-linked roles, and one named break-glass role                              |
+
+```bash
+# With AWS Organizations: a service control policy binds every principal in the
+# member accounts under the target, including their root users.
+SCP_ID=$(aws organizations create-policy --name known-networks-only \
+  --type SERVICE_CONTROL_POLICY \
+  --description "API calls only from the allowlist or the VPC" \
+  --content file://known-networks-only.json \
+  --query 'Policy.PolicySummary.Id' --output text)
+aws organizations attach-policy --policy-id "$SCP_ID" --target-id <ou-or-account-id>
+
+# Without Organizations: attach it as an IAM policy to every group and role
+# people use. An identity policy only binds what it is attached to.
+aws iam create-policy --policy-name known-networks-only \
+  --policy-document file://known-networks-only.json
+aws iam attach-group-policy --group-name <admins-group> \
+  --policy-arn arn:aws:iam::<account-id>:policy/known-networks-only
+```
+
+After you edit the prefix list, rebuild the file and push it again with
+`aws organizations update-policy --policy-id "$SCP_ID" --content file://known-networks-only.json`.
+
+> **This policy can lock you out.** Create the `perimeter-break-glass` role
+> first, with strong MFA and an alert on its use. Attach the policy to one test
+> user or OU, confirm it behaves, then widen it. Service control policies never
+> apply to the organization's management account, which remains the way back in.
+>
+> Workloads that call AWS through a NAT gateway instead of a VPC endpoint arrive
+> from the NAT's public address: add the endpoint, or add that address to the
+> allowlist. The sign-in page still loads from anywhere; what the policy refuses
+> is every action after it. A service control policy is limited to 5,120
+> characters, so keep the allowlist aggregated.
+
 ---
 
 ## 8. Verify the perimeter
@@ -338,6 +420,10 @@ curl -m 5 https://example.com                      # expect timeout (no egress)
 
 # 4. The DB is private only:
 dig +short <db>.rds.amazonaws.com                  # -> 10.0.x.x inside VPC only
+
+# 5. The API refuses a caller outside the known networks, even with valid
+#    credentials. From a non-allowlisted machine:
+aws ec2 describe-vpcs                              # expect an explicit deny
 ```
 
 A correct build: known sources reach what they should; every other source is
@@ -433,15 +519,25 @@ region — VPC resources are regional, so pick it before you start.
     `ec2-instance-no-public-ip`.
 17. **Organizations** (management account) → **Policies** → create an SCP denying
     public exposure (the controls listed in §7).
+18. **IAM ▸ Policies ▸ Create policy ▸ JSON** → paste the policy from §7 (*Lock
+    the console and API to the allowlist*) with your ranges and VPC ID typed in
+    → name it `known-networks-only`.
+19. Attach it. With Organizations: **Organizations ▸ Policies ▸ Service control
+    policies ▸ Create policy**, paste the same JSON, then **Targets ▸ Attach** to
+    the OU. Otherwise open each group and role people sign in with → **Add
+    permissions ▸ Attach policies**. Try it on one test user first, and keep a
+    break-glass role outside it.
 
 ### I. Verify in the console
-18. **EC2 ▸ Instances ▸ (workload) ▸ Networking** → **no public IPv4**.
-19. **EC2 ▸ Security Groups ▸ perimeter-workload-sg ▸ Inbound** → every source is
+20. **EC2 ▸ Instances ▸ (workload) ▸ Networking** → **no public IPv4**.
+21. **EC2 ▸ Security Groups ▸ perimeter-workload-sg ▸ Inbound** → every source is
     the prefix list, none is `0.0.0.0/0`.
-20. **VPC ▸ Endpoints** → each shows **Status = Available** with a **DNS names**
+22. **VPC ▸ Endpoints** → each shows **Status = Available** with a **DNS names**
     entry.
-21. **RDS ▸ (db) ▸ Connectivity & security** → **Publicly accessible = No**,
+23. **RDS ▸ (db) ▸ Connectivity & security** → **Publicly accessible = No**,
     endpoint is a private address.
+24. Sign in from a network outside the allowlist: the console opens, but every
+    page reports that you are not authorized.
 
 ---
 
@@ -454,6 +550,7 @@ region — VPC resources are regional, so pick it before you start.
 - [ ] Interface endpoints created with private DNS for every service in use; S3/DynamoDB gateway endpoints on the private route table.
 - [ ] RDS `--no-publicly-accessible`, in private subnets.
 - [ ] Default SG emptied; SCP/Config rules forbid public exposure.
+- [ ] Console and API calls are denied outside the allowlist and the VPC (SCP or IAM deny), with a tested break-glass role.
 - [ ] Verification §8 passes from both an allowlisted and a non-allowlisted source.
 
 ---

@@ -21,6 +21,9 @@ Azure, or GCP, built on one consistent model:
 - **All managed services are accessed locally to the VPC** over private
   endpoints with private DNS. Services disable public network access entirely, so
   nothing is reachable from the open internet.
+- **The console and API are held to the same ranges.** Network rules do not
+  cover the cloud's own control plane, so each guide also restricts sign-in and
+  API calls to the known set.
 
 ## View it as a website
 
