@@ -42,3 +42,23 @@ output "conditional_access_policy_id" {
   description = "The block policy, when create_conditional_access is true."
   value       = var.create_conditional_access ? azuread_conditional_access_policy.block_management[0].id : null
 }
+
+output "log_analytics_workspace_id" {
+  description = "Private Log Analytics workspace resource ID for additional diagnostic settings."
+  value       = var.enable_logging ? azurerm_log_analytics_workspace.this[0].id : null
+}
+
+output "log_analytics_customer_id" {
+  description = "Workspace GUID for queries from a private, authorized client."
+  value       = var.enable_logging ? azurerm_log_analytics_workspace.this[0].workspace_id : null
+}
+
+output "flow_log_storage_account_name" {
+  description = "Dedicated flow-log account. Read blobs through its private endpoint with Entra RBAC."
+  value       = var.enable_logging ? azurerm_storage_account.flow[0].name : null
+}
+
+output "vnet_flow_log_id" {
+  description = "Flow log in the regional Network Watcher's resource group."
+  value       = var.enable_logging ? azurerm_network_watcher_flow_log.this[0].id : null
+}

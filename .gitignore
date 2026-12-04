@@ -1,4 +1,5 @@
 # nothing to ignore yet — static docs site
+node_modules/
 
 # Terraform working files. Never commit state or real variable values: both can
 # hold secrets and your real network ranges.
@@ -9,3 +10,6 @@
 terraform.tfvars
 *.auto.tfvars
 crash.log
+
+# Local notes for AI assistants; not part of the published site
+aihandoff.md

@@ -2,8 +2,7 @@
    Perimeter — static site styles
    ============================================================ */
 :root {
-  /* Tells the browser (and the SVG diagrams, which read it through their own
-     prefers-color-scheme rules) which scheme this page is using. */
+  /* Tells the browser which scheme this page is using. */
   color-scheme: light dark;
   --bg: #ffffff;
   --surface: #f7f9fc;
@@ -174,8 +173,15 @@ dialog.search::backdrop { background: rgba(8, 12, 20, .55); }
 .card[data-p="gcp"]   { --card-accent: #1a73e8; }
 
 /* ---------- Figure / diagram ---------- */
-figure.diagram { margin: 10px 0 40px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px; box-shadow: var(--shadow); }
-figure.diagram img { width: 100%; height: auto; display: block; }
+figure.diagram { margin: 10px 0 40px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px; box-shadow: var(--shadow); overflow-x: auto; }
+figure.diagram img { width: auto; max-width: 100%; min-width: 760px; height: auto; display: block; margin: 0 auto; }
+figure.diagram .diagram-dark { display: none; }
+:root[data-theme="dark"] figure.diagram .diagram-light { display: none; }
+:root[data-theme="dark"] figure.diagram .diagram-dark { display: block; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) figure.diagram .diagram-light { display: none; }
+  :root:not([data-theme="light"]) figure.diagram .diagram-dark { display: block; }
+}
 figure.diagram figcaption { color: var(--muted); font-size: .88rem; text-align: center; margin-top: 10px; }
 
 /* ---------- Principles ---------- */
@@ -286,7 +292,7 @@ dialog.values footer { display: flex; justify-content: flex-end; gap: 10px; flex
   html { scroll-padding-top: 124px; }
   .guide-layout { row-gap: 18px; }
   .toc-mobile {
-    display: block; position: sticky; top: 60px; z-index: 40;
+    display: block; min-width: 0; position: sticky; top: 60px; z-index: 40;
     margin: 0 -24px; padding: 0 24px;
     background: var(--bg); border-bottom: 1px solid var(--border);
   }
@@ -446,6 +452,8 @@ dialog.values footer { display: flex; justify-content: flex-end; gap: 10px; flex
   .markdown-body table { display: table; overflow: visible; font-size: 9pt; }
   .markdown-body tr, .markdown-body img, .markdown-body blockquote, .markdown-body li.task { break-inside: avoid; }
   .markdown-body details:not(.src) { display: none; }             /* the text copy of a diagram that is printed anyway */
+  :root:root figure.diagram .diagram-light { display: block; min-width: 0; }
+  :root:root figure.diagram .diagram-dark { display: none; }
   .markdown-body details.src { border-color: #cbd5e1; background: none; }
   .markdown-body a { color: inherit; text-decoration: underline; }
   .markdown-body a[href^="http"]::after { content: " (" attr(href) ")"; font-size: 8pt; color: #4b5563; overflow-wrap: anywhere; }

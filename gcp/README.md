@@ -30,7 +30,25 @@ firewall rule covers: see [Lock the console and APIs to the allowlist](#lock-the
 
 ## Reference architecture
 
-![GCP locked-down VPC with an IP allowlist, Private Service Connect and VPC Service Controls](architecture.svg)
+```mermaid
+flowchart TB
+  known["Known networks: HQ, VPN, admins"] --> allow["Firewall source ranges<br/>Single IP allowlist"]
+  subgraph vpc["VPC: net-perimeter"]
+    subgraph appnet["snet-app: 10.0.1.0/24"]
+      app["Compute VMs<br/>No external IP"]
+      pga["Private Google Access"]
+    end
+    psc["Private Service Connect<br/>Google APIs"]
+    psa["Private Service Access<br/>Private peering"]
+    dns["Cloud DNS private zone"]
+    app --> psc
+    app --> psa
+    app -.-> pga
+  end
+  allow -->|Firewall ingress| app
+  psc --> apis["Google APIs<br/>VPC Service Controls"]
+  psa --> sql["Cloud SQL<br/>Private IP"]
+```
 
 <details>
 <summary>Text version of the diagram</summary>
@@ -258,7 +276,7 @@ perimeter. Draw a **service perimeter** around the project and its services:
 # level names take letters, digits and underscores only (no hyphens).
 gcloud access-context-manager perimeters create perimeter_prod \
   --title="perimeter-prod" --resources=projects/<PROJECT_NUMBER> \
-  --restricted-services=storage.googleapis.com,sqladmin.googleapis.com,secretmanager.googleapis.com \
+  --restricted-services=storage.googleapis.com,sqladmin.googleapis.com,secretmanager.googleapis.com,logging.googleapis.com \
   --policy=<ACCESS_POLICY_ID>
 ```
 
@@ -358,6 +376,104 @@ Combine with IAM least privilege and the VPC-SC perimeter from §4.
 
 ---
 
+## 6a. Enable logging
+
+Enable **VPC Flow Logs**, **Firewall Rules Logging** on every explicit
+allow/deny rule, and **Cloud DNS query logging**. Admin Activity, System Event
+and Policy Denied audit logs are automatic; enable **Data Access audit logs**
+for Compute, Storage, Cloud SQL Admin and Secret Manager explicitly. The
+Terraform module enables these sources and routes them to a dedicated,
+regional **Cloud Logging bucket** with **30-day retention**.
+
+VPC Flow Logs are sampled, aggregated traffic metadata, **not packet capture**.
+The module uses a 5-second aggregation interval and a **0.5 secondary sampling
+rate** (`flow_log_sampling`), with metadata included. Even a value of 1 does not
+remove Google's primary sampling. Use firewall decision logs to investigate
+allow/deny decisions; no source guarantees a record for every packet.
+
+For the CLI build:
+
+```bash
+gcloud services enable logging.googleapis.com --project="$PROJECT"
+gcloud compute networks subnets update snet-app --region="$REGION" \
+  --enable-flow-logs --logging-aggregation-interval=interval-5-sec \
+  --logging-flow-sampling=0.5 --logging-metadata=include-all
+for RULE in deny-all-ingress deny-all-egress allow-allowlist-mgmt allow-internal \
+  allow-egress-google-apis allow-egress-internal; do
+  gcloud compute firewall-rules update "$RULE" \
+    --enable-logging --logging-metadata=include-all
+done
+gcloud dns policies create perimeter-dns-logging \
+  --networks=net-perimeter --enable-logging
+
+# Requires jq. Preserve IAM bindings, etag, existing audit settings and exemptions.
+gcloud projects get-iam-policy "$PROJECT" --format=json > project-iam.json
+jq 'reduce ["compute.googleapis.com","storage.googleapis.com",
+ "sqladmin.googleapis.com","secretmanager.googleapis.com"][] as $service
+ (.;
+   .auditConfigs = ((.auditConfigs // []) as $configs |
+     ($configs | map(select(.service != $service))) +
+     [(($configs | map(select(.service == $service)) | first) //
+       {service:$service,auditLogConfigs:[]}) |
+       .auditLogConfigs = ((.auditLogConfigs // []) +
+         [{logType:"ADMIN_READ"},{logType:"DATA_READ"},{logType:"DATA_WRITE"}] |
+         unique_by(.logType))]))' project-iam.json > project-iam-with-audit.json
+# Review the diff first; this is a project-wide IAM change.
+gcloud projects set-iam-policy "$PROJECT" project-iam-with-audit.json
+
+gcloud logging buckets create perimeter-logs --location="$REGION" \
+  --retention-days=30 --description="Perimeter audit and network logs"
+LOG_FILTER='log_id("cloudaudit.googleapis.com/activity") OR log_id("cloudaudit.googleapis.com/system_event") OR log_id("cloudaudit.googleapis.com/policy") OR log_id("cloudaudit.googleapis.com/data_access") OR log_id("compute.googleapis.com/vpc_flows") OR log_id("compute.googleapis.com/firewall") OR log_id("dns.googleapis.com/dns_queries")'
+gcloud logging sinks create perimeter-logs \
+  "logging.googleapis.com/projects/$PROJECT/locations/$REGION/buckets/perimeter-logs" \
+  --log-filter="$LOG_FILTER"
+```
+
+If another DNS policy is already associated with the VPC, enable logging on it
+rather than creating a conflicting second policy. The CLI IAM merge preserves
+existing exemptions: review them so intended principals are actually logged.
+Terraform's `google_project_iam_audit_config` is **authoritative per service**;
+import and reconcile existing audit settings/exemptions before adopting an
+existing project. It does not rewrite unrelated IAM role bindings.
+
+The deployer needs network/DNS administration, **Logging Config Writer** and
+permission to update the project's IAM/audit policy. Give investigators
+**Logs View Accessor** on the dedicated bucket's `_AllLogs` view, not project
+Owner. Ordinary Logs Viewer does not automatically grant access to private
+Data Access logs. This sink targets a Cloud Logging bucket **in the same
+project**, so no additional writer IAM grant is needed. A cross-project bucket
+would require granting its writer **Logging Bucket Writer** at the destination.
+
+The bucket has no public object endpoint. Authorized clients reach the Logging
+API using the existing private Google API path. Include
+`logging.googleapis.com` in the VPC Service Controls perimeter from §4 to gate
+log reads as well; a log sink alone is not a network access restriction.
+Existing `_Required` and `_Default` sinks/buckets remain intact: `_Required`
+retains its required audit logs for **400 days**, and `_Default` keeps its own
+retention/exclusions. Copies in more than one bucket can add storage charges.
+
+Generate §7's test connections, a DNS query and a harmless authenticated
+Storage or Secret Manager read, then verify actual delivery:
+
+```bash
+gcloud logging sinks describe perimeter-logs
+gcloud logging buckets describe perimeter-logs --location="$REGION"
+gcloud logging read "$LOG_FILTER" --project="$PROJECT" \
+  --bucket=perimeter-logs --location="$REGION" --view=_AllLogs \
+  --freshness=1h --limit=20 --format=json
+```
+
+Allow several minutes and compare timestamps/source identities. Check for
+both allowed and denied **firewall** decisions, DNS queries and the expected
+Data Access event; an Enabled flag or an empty bucket is not proof of delivery.
+Cloud SQL Admin API auditing is not PostgreSQL statement auditing, and a sink
+does not install a VM/application logging agent. See
+[VPC Flow Logs](https://cloud.google.com/vpc/docs/flow-logs),
+[Data Access audit configuration](https://cloud.google.com/logging/docs/audit/configure-data-access)
+and [log routing](https://cloud.google.com/logging/docs/routing/overview).
+
+---
+
 ## 7. Verify the perimeter
 
 ```bash
@@ -413,6 +529,15 @@ If the peering delete reports that producer services still use the connection,
 wait and retry: Cloud SQL can hold it for a while after the instance is gone.
 The VPC Service Controls perimeter, the access level and the organization
 policies are not network resources and stay until you remove them.
+
+Delete `perimeter-dns-logging` before deleting the network
+(`gcloud dns policies delete perimeter-dns-logging`). Preserve the log bucket
+until the evidence retention decision is approved; delete the sink first if
+you stop collecting (`gcloud logging sinks delete perimeter-logs`). Removing
+the sink does not remove retained logs or revert Data Access audit settings.
+Terraform destroy removes its bucket and audit configuration: export evidence
+and preserve any pre-existing audit settings before doing that. Do not delete
+the built-in `_Required` or `_Default` buckets or disable the Logging API.
 
 ---
 
@@ -500,6 +625,26 @@ bar).
 
 ---
 
+### H. Logging in the console
+
+1. **VPC network ▸ VPC networks ▸ net-perimeter ▸ snet-app ▸ Edit** → Flow logs
+   on, 5-second aggregation, sampling **50%**, metadata included.
+2. **VPC network ▸ Firewall ▸ each allow/deny rule ▸ Edit** → Logs on. For
+   hierarchical/network firewall policies, enable logging on each relevant
+   policy rule too. **Cloud DNS ▸ DNS policies** → enable query logging on the
+   policy attached to `net-perimeter`.
+3. **IAM & Admin ▸ Audit Logs** → Compute, Storage, Cloud SQL Admin, Secret
+   Manager → enable **Admin Read**, **Data Read**, **Data Write**. Review any
+   exempted principals.
+4. **Logging ▸ Logs Storage ▸ Create log bucket** → `perimeter-logs`, this
+   region, retention **30 days**. **Log Router ▸ Create sink** → use §6a's
+   filter, destination this same-project bucket; no extra writer grant is needed.
+5. Grant reader access on the bucket's `_AllLogs` view. **Logs Explorer** →
+   select that view and verify fresh traffic, DNS and audit records. Confirm
+   the VPC Service Controls perimeter includes Cloud Logging.
+
+---
+
 ## Build it with Terraform
 
 The same baseline as a Terraform module, in [`terraform/`](terraform/). The
@@ -535,21 +680,26 @@ allowlist = [
 | §4 Console and API binding                 | Opt-in (`admin_group_id`). Read the lockout warning first              |
 | §5 Private DNS for your own names          | Yes (`private_zone_dns_name`)                                          |
 | §6 Organization policies                   | Opt-in (`enforce_org_policies`)                                        |
+| §6a Logging                                | Enabled: VPC flow/firewall/DNS logs, Data Access audit settings, regional bucket and same-project sink |
 
 **Files**
 
 - [`versions.tf`](terraform/versions.tf): Terraform and provider versions
 - [`variables.tf`](terraform/variables.tf): every input, starting with the allowlist
 - [`main.tf`](terraform/main.tf): the network, firewall, private access and perimeter
+- [`logging.tf`](terraform/logging.tf): audit configuration, DNS logging, regional log bucket and sink
 - [`outputs.tf`](terraform/outputs.tf): IDs and addresses for your own workloads
 - [`terraform.tfvars.example`](terraform/terraform.tfvars.example): a starting point for your values
 
-> **Check before you apply.** This module was written against version 8 of
-> the `hashicorp/google` provider. It was syntax-checked and every argument was compared
-> with the provider documentation, but it has **not** been run through
-> `terraform validate` or applied to a live project. Run `terraform validate`,
-> read the plan, and try it in a sandbox first. State is kept locally unless
-> you add a backend.
+> **Check before you apply.** Validated with Terraform 1.13.5 and
+> `hashicorp/google` 8.12.0; logging's mocked plan tests also pass. It has **not**
+> been applied to a live project. Run `terraform validate`, read the plan and
+> test delivery in a sandbox. State is local unless you add a backend.
+
+Run `terraform test` with Terraform **1.7+** for
+[`tests/logging.tftest.hcl`](terraform/tests/logging.tftest.hcl). Mocked plans
+check logging defaults and invalid sampling/retention without creating cloud
+resources. They do not prove live delivery or the deployed IAM policy.
 
 ---
 
@@ -564,9 +714,10 @@ allowlist = [
 | VPC Service Controls                                         | No separate charge                                     | $0              |
 | Cloud SQL                                                    | Per vCPU, per GB of memory and per GB of storage       | See the calculator |
 | Cloud NAT, only if you add internet egress                   | $0.045/GiB plus an hourly charge per VM that uses it   | By usage        |
+| Cloud Logging, Data Access and network logs                  | Chargeable log ingestion/storage/query features; retention and duplicate copies affect cost | By usage |
 
 The fixed cost of this baseline is under $10 a month: the endpoint and the two
-DNS zones. A VPN and the database are what add to it.
+DNS zones, **before logging usage**. A VPN and the database are what add to it.
 
 > List prices in US dollars for us-central1 (Iowa), checked in December 2026 and
 > shown at 730 hours a month. Data transfer, storage and compute come on top.
@@ -661,6 +812,8 @@ unbound group.
 - [ ] The same access level is bound to the administrators' group for the console and APIs, with one admin group left unbound as the way back in.
 - [ ] The way back in is tested: a second allowlisted range, IAP TCP forwarding, and the unbound administrators' group.
 - [ ] Org Policy forbids external IPs and public SQL / bucket access.
+- [ ] VPC flow, firewall, DNS and Data Access logs reach the regional bucket; sampling, retention and reader IAM are reviewed.
+- [ ] Cloud Logging is included in the service perimeter; built-in audit retention and existing IAM/audit settings are preserved.
 - [ ] Verification §7 passes from both an allowlisted and a non-allowlisted source.
 
 ---

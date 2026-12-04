@@ -21,6 +21,20 @@
     edge: { label: "Public edge app",  file: "public-edge.md" }
   };
   var ACCENTS = { aws: "#ff9900", azure: "#0078d4", gcp: "#1a73e8" };
+  var DIAGRAMS = {
+    aws: {
+      base: "AWS private VPC with a managed prefix list, private endpoints and RDS",
+      edge: "AWS public edge with CloudFront, WAF, an ALB, a private app and inspected egress"
+    },
+    azure: {
+      base: "Azure private VNet with an IP Group, Private Endpoints and private DNS",
+      edge: "Azure public edge with Front Door, WAF, Application Gateway, a private app and Azure Firewall"
+    },
+    gcp: {
+      base: "GCP private VPC with a firewall allowlist, Private Service Connect and private Cloud SQL",
+      edge: "GCP public edge with Cloud Armor, a load balancer, Cloud Run, private Cloud SQL and inspected egress"
+    }
+  };
   var REPO = "https://github.com/artofscripting/perimeter";
   var SOURCE_FILE = /\.(tf|hcl|tfvars(\.example)?)$/;   // files shown inline rather than downloaded
 
@@ -153,6 +167,7 @@
     docEl.innerHTML = html;
     addHeadingIds(docEl);
     fixLinks(docEl, base);
+    showDiagrams(docEl, base);
     initChecklists(docEl);        // before values are swapped in, so an item's key is its original text
     addSourceViewers(docEl);
     applyValues(docEl);
@@ -164,6 +179,32 @@
     printMeta();
     if (opts.slug && goToSection(opts.slug, !opts.instant)) return;
     if (opts.scroll) guidesEl.scrollIntoView({ block: "start", behavior: motion(!opts.instant) });
+  }
+
+  /* The Markdown is the Mermaid source; the site uses pre-rendered images so
+     its CSP does not need to allow Mermaid's inline styles or scripts. */
+  function showDiagrams(root, base) {
+    root.querySelectorAll("pre > code.language-mermaid").forEach(function (code) {
+      var pre = code.parentNode, figure = document.createElement("figure");
+      var name = current.v === "edge" ? "public-edge" : "architecture";
+      figure.className = "diagram";
+      ["light", "dark"].forEach(function (theme) {
+        var img = document.createElement("img");
+        img.className = "diagram-" + theme;
+        img.alt = DIAGRAMS[current.p][current.v];
+        img.addEventListener("error", function () {
+          if (figure.querySelector(".diagram-error")) return;
+          var notice = document.createElement("p");
+          notice.className = "diagram-error notice";
+          notice.textContent = "Could not load the generated diagram. The Mermaid source is shown below.";
+          figure.appendChild(notice);
+          figure.appendChild(pre);
+        });
+        img.src = base + "/" + name + (theme === "dark" ? "-dark" : "") + ".svg";
+        figure.appendChild(img);
+      });
+      pre.replaceWith(figure);
+    });
   }
 
   function addHeadingIds(root) {

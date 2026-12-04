@@ -47,3 +47,18 @@ output "database_secret_arn" {
   description = "Secrets Manager secret that holds the database password."
   value       = var.create_database ? aws_db_instance.this[0].master_user_secret[0].secret_arn : null
 }
+
+output "flow_log_group_name" {
+  description = "CloudWatch log group for accepted and rejected VPC traffic."
+  value       = var.enable_logging ? aws_cloudwatch_log_group.flow[0].name : null
+}
+
+output "audit_trail_arn" {
+  description = "Multi-region CloudTrail trail for management events."
+  value       = var.enable_logging ? aws_cloudtrail.this[0].arn : null
+}
+
+output "audit_bucket_name" {
+  description = "Encrypted, versioned audit archive. Read through the VPC's S3 gateway endpoint."
+  value       = var.enable_logging ? aws_s3_bucket.audit[0].id : null
+}

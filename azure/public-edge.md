@@ -24,7 +24,26 @@ the private app VNet:
 
 ## Reference architecture
 
-![Azure public edge: users hit Front Door+WAF, then Application Gateway (WAF v2) in a hub VNet, which reaches a private App Service over Private Link; Azure Firewall inspects egress](public-edge.svg)
+```mermaid
+flowchart TB
+  users["Public users"] -->|HTTPS| front["Azure Front Door Premium<br/>CDN, TLS and WAF policy"]
+  subgraph hub["Hub / edge VNet: 10.1.0.0/16"]
+    gateway["Application Gateway v2<br/>Regional WAF"]
+    firewall["Azure Firewall Premium<br/>FQDN egress rules and IDPS"]
+  end
+  subgraph private["Private app VNet: 10.0.0.0/16"]
+    app["App Service / Container Apps / AKS<br/>Public access disabled"]
+    endpoints["Private Endpoints and DNS"]
+    app --> endpoints
+  end
+  front -->|Public origin alternative| gateway
+  gateway -->|VNet peering / Private Link| app
+  front -->|Private Link origin alternative| app
+  app -->|Egress| firewall
+  firewall --> internet["Internet"]
+  endpoints --> services["SQL, Storage, Key Vault"]
+  admin["Known IP allowlist"] -->|Admin access| app
+```
 
 <details>
 <summary>Text version of the diagram</summary>
@@ -225,6 +244,55 @@ Front with **Azure API Management** and validate JWTs from Entra/any OIDC
 
 ---
 
+## Enable edge logging
+
+Reuse the [baseline private Log Analytics workspace](README.md#6a-enable-logging).
+Its Terraform module creates the workspace/private access and baseline logs,
+not Front Door, Application Gateway or Firewall. Add diagnostic settings on
+the **Front Door profile**, **Application Gateway**, and **Azure Firewall**
+for the services you actually deploy:
+
+```bash
+LAW_ID=$(az monitor log-analytics workspace show -g $RG -n log-perimeter --query id -o tsv)
+AFD_ID=$(az afd profile show -g $RG --profile-name afd-perimeter --query id -o tsv)
+AGW_ID=$(az network application-gateway show -g $RG -n agw-perimeter --query id -o tsv)
+FIREWALL_ID=$(az network firewall show -g $RG -n fw-edge --query id -o tsv)
+# Omit undeployed optional services from this list.
+for RESOURCE in "$AFD_ID" "$AGW_ID" "$FIREWALL_ID"; do
+  LOGS=$(az monitor diagnostic-settings categories list --resource "$RESOURCE" \
+    --query 'value[?categoryType==`Logs`].{category:name,enabled:`true`}' -o json)
+  # Review the available categories and expected volume before enabling all.
+  az monitor diagnostic-settings create --name perimeter-edge-logs \
+    --resource "$RESOURCE" --workspace "$LAW_ID" \
+    --export-to-resource-specific true --logs "$LOGS"
+done
+```
+
+In each resource's **Monitoring ▸ Diagnostic settings ▸ Add**, select the
+available access/WAF/health-probe or firewall categories and this workspace.
+Front Door WAF logs are configured on the profile, not just the WAF policy.
+Use resource-specific tables where supported (for example **AGWAccessLogs**,
+**AGWFirewallLogs**, **AZFWApplicationRule**, **AZFWNetworkRule** and
+**AZFWIdpsSignature**); Front Door logs use **AzureDiagnostics**. Configure
+App Service/Container Apps application diagnostics separately; VNet flow logs
+do not cover those services.
+
+Create a **VNet flow log for the hub VNet** if it hosts network resources, using
+the dedicated flow-log account and shared Network Watcher from the baseline.
+The storage account must be in the hub's region. Retention is **30 days**;
+Traffic Analytics is optional and adds cost. Reuse the existing workspace,
+AMPLS and private DNS, rather than linking conflicting duplicate Monitor zones
+to the same network. Connected hub readers need private routing and DNS to the
+baseline endpoints.
+
+Generate normal/WAF-blocked requests and an allowed/denied egress connection.
+From a privately connected, authorized client, verify fresh records and rule
+actions in the relevant tables, not merely that diagnostic settings exist.
+Do not put tokens or secrets in application logs; review query-string/client-IP
+data and reader RBAC. Enable Entra sign-in exports separately if required.
+
+---
+
 ## Guardrails
 
 - **WAF in Prevention mode** with the managed Default Rule Set; start new custom
@@ -257,6 +325,10 @@ curl -s "https://app.example.com/?q=' OR 1=1--" -o /dev/null -w '%{http_code}\n'
 The edge shares the baseline's resource group, so remove it piece by piece to
 keep the private baseline running. Azure Firewall, Application Gateway and Front
 Door Premium all carry a fixed hourly or monthly charge, so they go first.
+
+Remove the hub's flow log and edge diagnostic settings before deleting their
+targets. Keep the baseline workspace, AMPLS, shared Network Watcher and retained
+flow-log storage intact; export required evidence before deleting any log store.
 
 ```bash
 # Front Door first. Deleting the profile removes its endpoint, origin group,
@@ -355,10 +427,11 @@ To remove everything, baseline included, delete the resource group
 | Azure Firewall Premium                      | $1.75/hour + $0.016/GB                                         | $1,277.50       |
 | Azure Firewall Standard                     | $1.25/hour + $0.016/GB                                         | $912.50         |
 | Standard public IP, each                    | $0.005/hour                                                    | $3.65           |
+| Edge diagnostics and hub flow logs          | Log Analytics ingestion/retention and Blob storage; reuse baseline private access | By usage |
 
 Built exactly as in §1 to §4, with Front Door Premium, Application Gateway
 WAF v2 and Azure Firewall Premium all running, the edge is about $1,880 a month
-before traffic. The recommended pattern needs only Front Door Premium in front
+before traffic and logging. The recommended pattern needs only Front Door Premium in front
 of a private App Service, about $330 plus the app, which is why this guide
 treats the other two as optional. Front Door Standard is cheaper but cannot
 reach a private origin over Private Link and has no managed WAF rule sets.
@@ -380,6 +453,7 @@ reach a private origin over Private Link and has no managed WAF rule sets.
 - [ ] App Service/Container Apps **public access Disabled**, VNet-integrated; state via private endpoints.
 - [ ] Authenticated apps use Easy Auth / Entra ID (or Entra App Proxy for internal apps).
 - [ ] WAF/Firewall diagnostics to Log Analytics; DDoS on public IPs; TLS 1.2+.
+- [ ] Front Door, gateway, deployed firewall/application and hub flow logs deliver fresh records to retained, privately accessed destinations.
 - [ ] Verification above passes.
 
 ---

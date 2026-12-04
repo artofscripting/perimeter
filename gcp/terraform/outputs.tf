@@ -32,3 +32,13 @@ output "access_level_name" {
   description = "Full name of the access level, when access_policy_id is set."
   value       = var.access_policy_id == null ? null : google_access_context_manager_access_level.known_ips[0].name
 }
+
+output "log_bucket_id" {
+  description = "Regional Cloud Logging bucket holding audit, VPC flow, firewall and DNS query logs."
+  value       = google_logging_project_bucket_config.this.id
+}
+
+output "log_sink_name" {
+  description = "Project sink routing perimeter logs to the regional bucket."
+  value       = google_logging_project_sink.this.name
+}

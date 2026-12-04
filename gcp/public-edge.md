@@ -25,7 +25,22 @@ private backend:
 
 ## Reference architecture
 
-![GCP public edge: users hit the global external HTTPS load balancer with Cloud Armor WAF and Cloud CDN, which routes to a private Cloud Run backend; Cloud NGFW controls egress and the app reaches Cloud SQL privately](public-edge.svg)
+```mermaid
+flowchart TB
+  users["Public users"] -->|HTTPS| lb["Global external Application Load Balancer<br/>Cloud CDN, TLS and Cloud Armor WAF"]
+  lb -->|Serverless NEG| app["Cloud Run<br/>Internal and load-balancer ingress<br/>Optional Identity-Aware Proxy"]
+  subgraph vpc["VPC networking"]
+    firewall["Cloud NGFW<br/>Optional Cloud IDS"]
+    nat["Cloud NAT"]
+    psa["Private Service Access"]
+    firewall --> nat
+  end
+  app -->|VPC egress| firewall
+  nat --> internet["Internet"]
+  app --> psa
+  psa --> sql["Cloud SQL<br/>Private IP"]
+  admin["Known IP allowlist"] -.->|Baseline administration| vpc
+```
 
 <details>
 <summary>Text version of the diagram</summary>
@@ -224,6 +239,61 @@ apply quotas and keys there.
 
 ---
 
+## Enable edge logging
+
+Keep the [baseline network/audit logging](README.md#6a-enable-logging). The
+baseline Terraform module creates the regional log bucket, audit settings and
+network logging, not the public-edge services. Enable load-balancer logging
+explicitly; **Cloud Armor decision logs are part of those request logs**:
+
+```bash
+gcloud compute backend-services update bes-app --global \
+  --enable-logging --logging-sample-rate=1.0
+# Only when you created a Cloud NAT configuration:
+gcloud compute routers nats update <nat-config-name> --router=<router-name> \
+  --region="$REGION" --enable-logging --log-filter=ALL
+# Enable logging on each relevant network-firewall-policy allow/deny rule.
+gcloud compute network-firewall-policies rules update 1000 \
+  --firewall-policy=fp-edge --global-firewall-policy --enable-logging
+
+EDGE_FILTER='resource.type="http_load_balancer" OR (resource.type="cloud_run_revision" AND resource.labels.service_name="perimeter-app") OR log_id("compute.googleapis.com/nat_flows")'
+gcloud logging sinks create perimeter-edge-logs \
+  "logging.googleapis.com/projects/$PROJECT/locations/$REGION/buckets/perimeter-logs" \
+  --log-filter="$EDGE_FILTER"
+```
+
+Cloud Run automatically emits request logs and container **stdout/stderr**;
+emit structured JSON to correlate application records with request traces, and
+do not log authorization headers, tokens or secrets. Do not assume the
+baseline's network/audit-only sink retains those application/request logs:
+the additional sink above routes them to its **30-day** regional bucket.
+Built-in logging buckets/sinks keep their own retention settings and copies.
+The destination is a same-project Cloud Logging bucket, so no extra writer IAM
+grant is needed; cross-project destinations require explicit writer permissions.
+
+In the console, **Network services ▸ Load balancing ▸ Backend configuration**
+→ enable logging and set the sample rate; **Cloud Run ▸ Service ▸ Logs** shows
+request/container records. **Log Router** → create the edge sink above to the
+baseline bucket. Configure logging on deployed Cloud NAT and firewall-policy
+rules as well. Enable Cloud IDS logs separately if IDS is deployed.
+
+Generate the normal and WAF-blocked requests below. Query the dedicated bucket
+as an authorized Logs View Accessor and verify recent request/application/NAT
+records, including the **enforcedSecurityPolicy** / action for the WAF request:
+
+```bash
+gcloud logging read "$EDGE_FILTER" --project="$PROJECT" \
+  --bucket=perimeter-logs --location="$REGION" --view=_AllLogs \
+  --freshness=1h --limit=20 --format=json
+```
+
+A sample rate of 1 enables all eligible LB request logs; it does not make
+delivery synchronous or guarantee every packet is logged. Lower it only after
+reviewing investigation requirements and costs. Existing baseline firewall
+logging still captures explicit network decisions.
+
+---
+
 ## Guardrails
 
 - **Cloud Armor**: preconfigured OWASP rules, rate limiting, **adaptive
@@ -258,6 +328,11 @@ curl -s "https://app.example.com/?q=' OR 1=1--" -o /dev/null -w '%{http_code}\n'
 
 Delete from the front end inwards: each load balancer part can only be removed
 once nothing refers to it. This leaves the private baseline untouched.
+
+Stop edge log routing only if no longer needed
+(`gcloud logging sinks delete perimeter-edge-logs`); retained records stay in
+the baseline bucket. Keep that bucket and baseline audit settings, and export
+any evidence you must preserve before destroying them.
 
 ```bash
 # Front end first: forwarding rule -> HTTPS proxy -> URL map -> backend service -> NEG
@@ -350,8 +425,9 @@ address.
 | Cloud Run and Cloud CDN                     | By usage. Cloud Run scales to zero                                       | By usage        |
 | Cloud NGFW Standard, for the FQDN rule in §4 | By the amount of traffic it evaluates                                   | By usage        |
 | Cloud IDS endpoint (optional)               | $1.50/hour + $0.07/GB                                                    | $1,095          |
+| LB/Cloud Armor, Cloud Run and NAT logs       | Chargeable log ingestion/storage; sampling and duplicate copies affect volume | By usage |
 
-The load balancer and Cloud Armor are about $25 a month before traffic, and a
+The load balancer and Cloud Armor are about $25 a month before traffic and logging, and a
 Cloud Run backend costs nothing while idle. Cloud IDS is the one large fixed
 cost, and it is optional.
 
@@ -371,6 +447,7 @@ cost, and it is optional.
 - [ ] Backend reaches Cloud SQL over **private IP**; secrets via Secret Manager; baseline org policies intact.
 - [ ] Authenticated apps use **IAP** (or Identity Platform / API Gateway for APIs).
 - [ ] Cloud Armor logging + alerts; TLS 1.2+; HTTP→HTTPS redirect.
+- [ ] LB/WAF, Cloud Run and deployed NAT/firewall logs reach the retained bucket with verified decisions and narrow reader access.
 - [ ] Verification above passes.
 
 ---

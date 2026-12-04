@@ -16,6 +16,11 @@ This guide builds an Azure environment where:
    (Azure Private Link)** and resolve to private IPs via **Private DNS Zones**.
    Their own service firewalls deny public network access.
 
+Logging has one narrowly scoped delivery exception: the dedicated Network
+Watcher flow-log storage account permits **trusted Azure services**, while
+ordinary public access is denied. Workload storage stays fully private; see
+[Enable logging](#6a-enable-logging).
+
 The same known set also gates the Azure portal and API, which no network rule
 covers: see [Lock the portal and API to the allowlist](#lock-the-portal-and-api-to-the-allowlist).
 
@@ -29,7 +34,24 @@ covers: see [Lock the portal and API to the allowlist](#lock-the-portal-and-api-
 
 ## Reference architecture
 
-![Azure locked-down VNet with an IP allowlist and private endpoints](architecture.svg)
+```mermaid
+flowchart TB
+  known["Known networks: HQ, VPN, admins"] --> allow["Azure IP Group<br/>Single IP allowlist"]
+  subgraph vnet["VNet: 10.0.0.0/16"]
+    subgraph appnet["snet-app: 10.0.1.0/24"]
+      app["Virtual machines<br/>No public IP"]
+    end
+    subgraph penet["snet-pe: 10.0.2.0/24"]
+      endpoints["Private Endpoints<br/>Azure Private Link"]
+    end
+    dns["Private DNS Zones"]
+    firewall["Optional Azure Firewall"]
+    app --> endpoints
+  end
+  allow -->|NSG ingress| app
+  allow -.->|Optional firewall rules| firewall
+  endpoints --> services["Storage, SQL, Key Vault, ACR<br/>Public network access disabled"]
+```
 
 <details>
 <summary>Text version of the diagram</summary>
@@ -361,6 +383,134 @@ New-MgIdentityConditionalAccessPolicy -BodyParameter @{
 
 ---
 
+## 6a. Enable logging
+
+Use a **Log Analytics workspace** for the subscription **Activity Log** and
+workload **Blob read/write/delete logs**. Enable **virtual network flow logs**
+for `vnet-perimeter` into a separate, same-region storage account. Retain
+workspace and flow logs for **30 days**. Use VNet flow logs, **not new NSG flow
+logs**, whose creation was retired in July 2025.
+
+The Terraform module enables these by default. It creates **Azure Monitor
+Private Link Scope (AMPLS)** and private endpoints/DNS for workspace access and
+flow-log reads. Public workspace ingestion and queries are disabled; platform
+diagnostic delivery is not blocked by these workspace settings. Log Analytics
+uses Entra authentication, not shared workspace keys.
+
+For a CLI build, start with the workspace and private access:
+
+```bash
+SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+VNET_ID=$(az network vnet show -g $RG -n vnet-perimeter --query id -o tsv)
+LAW_ID=$(az monitor log-analytics workspace create -g $RG -n log-perimeter \
+  -l $LOCATION --sku PerGB2018 --retention-time 30 --query id -o tsv)
+LAW_GUID=$(az monitor log-analytics workspace show -g $RG -n log-perimeter \
+  --query customerId -o tsv)
+AMPLS_ID=$(az resource create -g $RG -n ampls-perimeter --location global \
+  --resource-type Microsoft.Insights/privateLinkScopes --api-version 2021-07-01-preview \
+  --properties '{"accessModeSettings":{"queryAccessMode":"PrivateOnly","ingestionAccessMode":"PrivateOnly"}}' \
+  --query id -o tsv)
+az monitor private-link-scope scoped-resource create -g $RG \
+  --scope-name ampls-perimeter --name workspace --linked-resource "$LAW_ID"
+az network private-endpoint create -g $RG -n pe-monitor -l $LOCATION \
+  --vnet-name vnet-perimeter --subnet snet-pe --group-id azuremonitor \
+  --private-connection-resource-id "$AMPLS_ID" --connection-name monitor-conn
+
+# Reuse the blob private DNS zone/link created in section 5.
+# If you skipped workload storage, create that zone and VNet link first.
+for ZONE in privatelink.monitor.azure.com privatelink.oms.opinsights.azure.com \
+  privatelink.ods.opinsights.azure.com privatelink.agentsvc.azure-automation.net; do
+  az network private-dns zone create -g $RG -n "$ZONE"
+  az network private-dns link vnet create -g $RG -z "$ZONE" -n link-monitor \
+    --virtual-network "$VNET_ID" --registration-enabled false
+done
+ZONE_ID=$(az network private-dns zone show -g $RG -n privatelink.monitor.azure.com --query id -o tsv)
+az network private-endpoint dns-zone-group create -g $RG --endpoint-name pe-monitor \
+  -n zg-monitor --private-dns-zone "$ZONE_ID" --zone-name monitor
+for ZONE in privatelink.oms.opinsights.azure.com privatelink.ods.opinsights.azure.com \
+  privatelink.agentsvc.azure-automation.net privatelink.blob.core.windows.net; do
+  ZONE_ID=$(az network private-dns zone show -g $RG -n "$ZONE" --query id -o tsv)
+  az network private-endpoint dns-zone-group add -g $RG --endpoint-name pe-monitor \
+    -n zg-monitor --private-dns-zone "$ZONE_ID" --zone-name "$ZONE"
+done
+az resource update --ids "$LAW_ID" \
+  --set properties.publicNetworkAccessForIngestion=Disabled \
+        properties.publicNetworkAccessForQuery=Disabled \
+        properties.features.disableLocalAuth=true \
+        properties.features.enableLogAccessUsingOnlyResourcePermissions=false
+
+az monitor diagnostic-settings subscription create -n perimeter-activity \
+  --location "$LOCATION" --workspace "$LAW_ID" \
+  --logs '[{"category":"Administrative","enabled":true},{"category":"Security","enabled":true},{"category":"ServiceHealth","enabled":true},{"category":"Alert","enabled":true},{"category":"Recommendation","enabled":true},{"category":"Policy","enabled":true},{"category":"Autoscale","enabled":true},{"category":"ResourceHealth","enabled":true}]'
+# Workload storage from section 5; this is not the flow-log account.
+STORAGE_ID=$(az storage account show -g $RG -n <storage-name> --query id -o tsv)
+az monitor diagnostic-settings create -n perimeter-blob-access \
+  --resource "$STORAGE_ID/blobServices/default" --workspace "$LAW_ID" \
+  --export-to-resource-specific true \
+  --logs '[{"category":"StorageRead","enabled":true},{"category":"StorageWrite","enabled":true},{"category":"StorageDelete","enabled":true}]'
+
+# Dedicated flow-log storage: selected networks plus trusted-service delivery.
+FLOW_STORAGE="flperimeter$(date +%s)"
+FLOW_ID=$(az storage account create -g $RG -n "$FLOW_STORAGE" -l $LOCATION \
+  --sku Standard_LRS --kind StorageV2 --min-tls-version TLS1_2 \
+  --public-network-access Enabled --default-action Deny --bypass AzureServices \
+  --allow-blob-public-access false --query id -o tsv)
+az network private-endpoint create -g $RG -n pe-flow-logs -l $LOCATION \
+  --vnet-name vnet-perimeter --subnet snet-pe --group-id blob \
+  --private-connection-resource-id "$FLOW_ID" --connection-name flow-logs-conn
+BLOB_ZONE_ID=$(az network private-dns zone show -g $RG \
+  -n privatelink.blob.core.windows.net --query id -o tsv)
+az network private-endpoint dns-zone-group create -g $RG --endpoint-name pe-flow-logs \
+  -n zg-flow-logs --private-dns-zone "$BLOB_ZONE_ID" --zone-name blob
+az provider register --namespace Microsoft.Insights --wait
+az network watcher configure --locations "$LOCATION" --enabled true \
+  --resource-group NetworkWatcherRG
+az network watcher flow-log create --location "$LOCATION" \
+  --resource-group NetworkWatcherRG --name perimeter-vnet-flow \
+  --vnet "$VNET_ID" --storage-account "$FLOW_ID" \
+  --enabled true --log-version 2 --retention 30
+```
+
+**Delivery exception:** Network Watcher needs trusted-service access to its
+dedicated storage account. `defaultAction=Deny` blocks ordinary public clients;
+the private Blob endpoint is for readers. Do not reuse the workload account,
+open all networks, or set its public access to Enabled. If a deny-public-storage
+Azure Policy is assigned, create an explicitly reviewed exemption **only for
+this flow-log account**, not the whole resource group. The module does not
+create that exemption or turn on Traffic Analytics.
+
+Network Watcher is a **shared regional resource**. The module looks up
+`NetworkWatcher_<location>` in `NetworkWatcherRG`; customize
+`network_watcher_name` / `network_watcher_resource_group_name` if yours differs.
+The deployer needs permissions for subscription diagnostic settings and the
+watcher's resource group, not just the baseline resource group.
+
+Grant **Log Analytics Reader** on the workspace and **Storage Blob Data Reader**
+on the flow account only to authorized investigators. Query from a connected
+private client; the Azure portal's log-query requests also require that private
+reachability. Generate §7's allowed/refused traffic and a workload Blob request,
+then verify fresh records after several minutes:
+
+```bash
+az network watcher flow-log show --location "$LOCATION" \
+  --resource-group NetworkWatcherRG --name perimeter-vnet-flow
+az monitor log-analytics query --workspace "$LAW_GUID" \
+  --analytics-query 'AzureActivity | where TimeGenerated > ago(1h) | take 10'
+az monitor log-analytics query --workspace "$LAW_GUID" \
+  --analytics-query 'StorageBlobLogs | where TimeGenerated > ago(1h) | take 10'
+az storage blob list --account-name "$FLOW_STORAGE" \
+  --container-name insights-logs-flowlogflowevent --auth-mode login -o table
+```
+
+Flow logs do **not** cover every managed service (including App Service and
+Container Apps) or traffic at private-endpoint NICs. Use service diagnostic
+settings for those workloads. Activity Log export is not an Entra sign-in
+export or SQL statement audit; configure those explicitly if you need them.
+See [VNet flow-log coverage](https://learn.microsoft.com/en-us/azure/network-watcher/vnet-flow-logs-overview)
+and [private Azure Monitor access](https://learn.microsoft.com/en-us/azure/azure-monitor/fundamentals/private-link-configure).
+
+---
+
 ## 7. Verify the perimeter
 
 ```bash
@@ -389,12 +539,22 @@ az login                                                  # blocked (AADSTS53003
 
 ## 8. Teardown
 
+Export any evidence you must keep first. Remove the flow log and subscription
+diagnostic setting before deleting their destinations; both are outside the
+baseline resource group:
+
 ```bash
+az network watcher flow-log delete --location "$LOCATION" \
+  --resource-group NetworkWatcherRG --name perimeter-vnet-flow
+az monitor diagnostic-settings subscription delete --name perimeter-activity
 az group delete -n $RG --yes --no-wait
 ```
 
 Deleting the resource group removes the VNet, endpoints, NSGs, IP Group and
-services together.
+services and log destinations together. Do **not** delete the shared regional
+Network Watcher. Terraform removes the diagnostic settings and flow log in
+dependency order, but it does not preserve their data when you destroy the
+workspace or storage account.
 
 ---
 
@@ -483,6 +643,30 @@ no CLI.
 
 ---
 
+### H. Logging in the portal
+
+1. **Log Analytics workspaces ▸ Create** → `log-perimeter`, this resource group
+   and region; retention **30 days**. **Azure Monitor Private Link Scopes ▸
+   Create** → `ampls-perimeter`, ingestion/query access **Private only**, add
+   this workspace. Create a private endpoint in `snet-pe` with all five DNS
+   zones from §6a, reusing the existing Blob zone.
+2. Workspace **Network isolation** → disable public ingestion and queries;
+   disable local authentication and require workspace-level reader access.
+3. **Monitor ▸ Activity log ▸ Export Activity Logs** → add a diagnostic setting
+   for all categories to this workspace. Workload storage **Monitoring ▸
+   Diagnostic settings ▸ Blob** → enable **StorageRead**, **StorageWrite**,
+   **StorageDelete** to the workspace using resource-specific tables.
+4. Create a separate standard, same-region flow-log storage account. Networking:
+   selected networks, no public client ranges, **trusted Azure services**
+   allowed; anonymous Blob access off. Add a private Blob endpoint/DNS and
+   narrowly scoped reader RBAC.
+5. **Network Watcher ▸ Flow logs ▸ Create** → target **virtual network**
+   `vnet-perimeter`, choose that storage account, retention **30 days**.
+   Leave Traffic Analytics off unless separately reviewed. Verify delivered
+   flow-log blobs and workspace records, not just Enabled switches.
+
+---
+
 ## Build it with Terraform
 
 The same baseline as a Terraform module, in [`terraform/`](terraform/). The
@@ -495,6 +679,9 @@ cd azure/terraform
 cp terraform.tfvars.example terraform.tfvars     # then put your real values in it
 az login
 terraform init
+LOCATION=eastus
+az network watcher configure --locations "$LOCATION" --enabled true \
+  --resource-group NetworkWatcherRG               # needed by default logging
 terraform plan                                    # read it before you apply
 terraform apply
 ```
@@ -516,6 +703,7 @@ allowlist = [
 | §5 Private endpoints         | Storage by default, Azure SQL with `create_sql`. One row adds another service     |
 | §6 Azure Policy              | One built-in assignment (`assign_policies`)                                       |
 | §6 Portal and API            | Opt-in (`create_conditional_access`), and report-only until you change the state  |
+| §6a Logging                  | On by default: private Log Analytics, subscription/Blob diagnostics and VNet flow logs; shared Network Watcher must exist |
 | VPN gateway                  | No                                                                                |
 
 **Files**
@@ -523,15 +711,20 @@ allowlist = [
 - [`versions.tf`](terraform/versions.tf): Terraform and provider versions
 - [`variables.tf`](terraform/variables.tf): every input, starting with the allowlist
 - [`main.tf`](terraform/main.tf): the network, allowlist, private endpoints and Conditional Access
+- [`logging.tf`](terraform/logging.tf): private log access, destinations, diagnostics and retention
 - [`outputs.tf`](terraform/outputs.tf): IDs and addresses for your own workloads
 - [`terraform.tfvars.example`](terraform/terraform.tfvars.example): a starting point for your values
 
-> **Check before you apply.** This module was written against version 5 of
-> the `hashicorp/azurerm` provider. It was syntax-checked and every argument was compared
-> with the provider documentation, but it has **not** been run through
-> `terraform validate` or applied to a live subscription. Run `terraform validate`,
-> read the plan, and try it in a sandbox first. State is kept locally unless
-> you add a backend.
+> **Check before you apply.** Validated with Terraform 1.13.5,
+> `hashicorp/azurerm` 5.16.0, `azuread` 3.10.0 and `random` 3.9.1; logging's mocked
+> plan tests also pass. It has **not** been applied to a live subscription.
+> Run `terraform validate`, read the plan and test delivery in a sandbox.
+> State is local unless you add a backend.
+
+Run `terraform test` with Terraform **1.7+** for
+[`tests/logging.tftest.hcl`](terraform/tests/logging.tftest.hcl). Mocked tests
+cover logging privacy/retention, disabled logging and builds without workload
+storage. They create no Azure resources and do not prove live delivery.
 
 ---
 
@@ -549,10 +742,13 @@ gateway that gets you in.
 | Azure Firewall Basic (optional, §4)    | $0.395/hour + $0.065/GB                           | $288.35         |
 | Azure Firewall Standard (optional, §4) | $1.25/hour + $0.016/GB                            | $912.50         |
 | Conditional Access (§6)                | Needs Microsoft Entra ID P1, licensed per user    | Per user        |
+| Logging private endpoints and DNS (§6a) | Two additional endpoints and four additional DNS zones | About $16.60 before data |
+| Log Analytics, VNet flow logs and Blob storage | Ingestion, retained GB and storage operations; table-specific retention pricing | By usage |
 
 The storage and SQL endpoints with their two DNS zones come to about $16 a
 month. The VPN gateway is the main fixed cost, and Azure Firewall, if you add
-it, outweighs everything else in the baseline.
+it, outweighs everything else in the baseline. Logging adds the private access
+cost above plus usage; the network-only estimate does not include that usage.
 
 > List prices in US dollars for East US, checked in December 2026 and
 > shown at 730 hours a month. Data transfer, storage and compute come on top.
@@ -636,9 +832,11 @@ days. That is the whole reason for the excluded group.
 - [ ] One **IP Group** holds the entire known allowlist; NSG/firewall rules derive from it.
 - [ ] NSG inbound allows reference the known ranges only — **no** `Internet`/`*`/`0.0.0.0/0` source; explicit deny-all present.
 - [ ] No VM has a public IP; private admin access is over VPN Gateway/ExpressRoute (or allowlisted LB).
-- [ ] Every PaaS service has `publicNetworkAccess=Disabled` and a Private Endpoint in `snet-pe`.
+- [ ] Workload PaaS services have `publicNetworkAccess=Disabled` and a Private Endpoint in `snet-pe`; the dedicated flow-log delivery exception is reviewed.
 - [ ] A Private DNS Zone is linked to the VNet for each service so hostnames resolve privately.
 - [ ] Azure Policy denies public IPs and public service access.
+- [ ] Activity/Blob diagnostics and VNet flow-log blobs are delivering; retention is configured and public workspace access is disabled.
+- [ ] Log readers use private endpoints and narrow Entra RBAC; evidence is exported before teardown.
 - [ ] Conditional Access blocks Azure management sign-ins outside the known networks; emergency-access accounts are excluded and tested.
 - [ ] The way back in is tested: a second allowlisted range, Run Command, and an emergency-access account.
 - [ ] Verification §7 passes from both an allowlisted and a non-allowlisted source.

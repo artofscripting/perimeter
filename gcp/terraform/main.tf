@@ -20,6 +20,12 @@ resource "google_compute_subnetwork" "app" {
   network                  = google_compute_network.this.id
   ip_cidr_range            = var.subnet_cidr
   private_ip_google_access = true # VMs with no external IP can still reach Google APIs
+
+  log_config {
+    aggregation_interval = "INTERVAL_5_SEC"
+    flow_sampling        = var.flow_log_sampling
+    metadata             = "INCLUDE_ALL_METADATA"
+  }
 }
 
 # ------------------------------------------------------------------ firewall
@@ -34,6 +40,10 @@ resource "google_compute_firewall" "deny_all_ingress" {
   deny {
     protocol = "all"
   }
+
+  log_config {
+    metadata = "INCLUDE_ALL_METADATA"
+  }
 }
 
 resource "google_compute_firewall" "deny_all_egress" {
@@ -45,6 +55,10 @@ resource "google_compute_firewall" "deny_all_egress" {
 
   deny {
     protocol = "all"
+  }
+
+  log_config {
+    metadata = "INCLUDE_ALL_METADATA"
   }
 }
 
@@ -61,6 +75,10 @@ resource "google_compute_firewall" "allow_allowlist" {
     protocol = "tcp"
     ports    = var.allowed_ports
   }
+
+  log_config {
+    metadata = "INCLUDE_ALL_METADATA"
+  }
 }
 
 resource "google_compute_firewall" "allow_internal" {
@@ -72,6 +90,10 @@ resource "google_compute_firewall" "allow_internal" {
 
   allow {
     protocol = "all"
+  }
+
+  log_config {
+    metadata = "INCLUDE_ALL_METADATA"
   }
 }
 
@@ -88,6 +110,10 @@ resource "google_compute_firewall" "allow_egress_google_apis" {
     protocol = "tcp"
     ports    = ["443"]
   }
+
+  log_config {
+    metadata = "INCLUDE_ALL_METADATA"
+  }
 }
 
 # ... and to private destinations: the VPC itself (which holds the Private
@@ -101,6 +127,10 @@ resource "google_compute_firewall" "allow_egress_internal" {
 
   allow {
     protocol = "all"
+  }
+
+  log_config {
+    metadata = "INCLUDE_ALL_METADATA"
   }
 }
 

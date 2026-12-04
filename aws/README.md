@@ -28,7 +28,30 @@ covers: see [Lock the console and API to the allowlist](#lock-the-console-and-ap
 
 ## Reference architecture
 
-![AWS locked-down VPC with an IP allowlist and private service endpoints](architecture.svg)
+```mermaid
+flowchart TB
+  known["Known networks: HQ, VPN, admins"] --> allow["Managed prefix list<br/>Single IP allowlist"]
+  subgraph vpc["VPC: 10.0.0.0/16"]
+    subgraph appnet["App subnet: 10.0.1.0/24"]
+      app["EC2 workloads<br/>No public IP"]
+      lb["Optional internal load balancer"]
+    end
+    subgraph datanet["Endpoint / data subnet: 10.0.2.0/24"]
+      endpoints["Interface endpoints: SSM, Secrets Manager, ECR, Logs, STS, KMS<br/>PrivateLink and private DNS"]
+      rds["RDS<br/>No public access"]
+    end
+    gateway["Gateway endpoints: S3 and DynamoDB"]
+    dns["Route 53 private DNS and Resolver"]
+    app --> endpoints
+    app --> gateway
+    app --> rds
+  end
+  allow -->|Security group ingress| app
+  allow -.->|Optional| lb
+  lb --> app
+  endpoints --> services["AWS managed services"]
+  gateway --> services
+```
 
 <details>
 <summary>Text version of the diagram</summary>
@@ -412,6 +435,120 @@ After you edit the prefix list, rebuild the file and push it again with
 
 ---
 
+## 7a. Enable logging
+
+Enable **VPC Flow Logs** for accepted and rejected traffic, and a **multi-region
+CloudTrail trail** for account-wide management events, including allowlist,
+security-group and IAM changes. The Terraform module enables both by default.
+Keep CloudWatch logs for **30 days**; the encrypted, versioned S3 audit archive
+expires current objects after 30 days and noncurrent versions after another
+30 days. This is operational retention, not an immutable compliance archive.
+
+For a CLI build, create the destinations and delivery permissions first:
+
+```bash
+ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+FLOW_GROUP=/perimeter/perimeter/vpc-flow
+AUDIT_BUCKET="perimeter-audit-${ACCOUNT_ID}-${AWS_DEFAULT_REGION}"
+TRAIL_ARN="arn:aws:cloudtrail:${AWS_DEFAULT_REGION}:${ACCOUNT_ID}:trail/perimeter-audit"
+S3_VPCE=$(aws ec2 describe-vpc-endpoints \
+  --filters Name=vpc-id,Values="$VPC_ID" Name=service-name,Values="com.amazonaws.${AWS_DEFAULT_REGION}.s3" \
+  --query 'VpcEndpoints[0].VpcEndpointId' --output text)
+
+aws logs create-log-group --log-group-name "$FLOW_GROUP"
+aws logs put-retention-policy --log-group-name "$FLOW_GROUP" --retention-in-days 30
+cat > flow-trust.json <<EOF
+{"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+ "Principal":{"Service":"vpc-flow-logs.amazonaws.com"},"Action":"sts:AssumeRole",
+ "Condition":{"StringEquals":{"aws:SourceAccount":"$ACCOUNT_ID"},
+ "ArnLike":{"aws:SourceArn":"arn:aws:ec2:${AWS_DEFAULT_REGION}:${ACCOUNT_ID}:vpc-flow-log/*"}}}]}
+EOF
+FLOW_ROLE=$(aws iam create-role --role-name perimeter-flow-logs \
+  --assume-role-policy-document file://flow-trust.json --query Role.Arn --output text)
+cat > flow-delivery.json <<EOF
+{"Version":"2012-10-17","Statement":[
+ {"Effect":"Allow","Action":["logs:CreateLogGroup","logs:CreateLogStream","logs:DescribeLogStreams","logs:PutLogEvents"],
+  "Resource":["arn:aws:logs:${AWS_DEFAULT_REGION}:${ACCOUNT_ID}:log-group:${FLOW_GROUP}","arn:aws:logs:${AWS_DEFAULT_REGION}:${ACCOUNT_ID}:log-group:${FLOW_GROUP}:*"]},
+ {"Effect":"Allow","Action":"logs:DescribeLogGroups","Resource":"*"}]}
+EOF
+aws iam put-role-policy --role-name perimeter-flow-logs --policy-name flow-delivery \
+  --policy-document file://flow-delivery.json
+aws ec2 create-flow-logs --resource-type VPC --resource-ids "$VPC_ID" \
+  --traffic-type ALL --log-destination-type cloud-watch-logs \
+  --log-group-name "$FLOW_GROUP" --deliver-logs-permission-arn "$FLOW_ROLE" \
+  --max-aggregation-interval 60
+
+if [ "$AWS_DEFAULT_REGION" = us-east-1 ]; then
+  aws s3api create-bucket --bucket "$AUDIT_BUCKET"
+else
+  aws s3api create-bucket --bucket "$AUDIT_BUCKET" \
+    --create-bucket-configuration "LocationConstraint=$AWS_DEFAULT_REGION"
+fi
+aws s3api put-public-access-block --bucket "$AUDIT_BUCKET" \
+  --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+aws s3api put-bucket-ownership-controls --bucket "$AUDIT_BUCKET" \
+  --ownership-controls 'Rules=[{ObjectOwnership=BucketOwnerEnforced}]'
+aws s3api put-bucket-encryption --bucket "$AUDIT_BUCKET" \
+  --server-side-encryption-configuration '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
+aws s3api put-bucket-versioning --bucket "$AUDIT_BUCKET" \
+  --versioning-configuration Status=Enabled
+aws s3api put-bucket-lifecycle-configuration --bucket "$AUDIT_BUCKET" \
+  --lifecycle-configuration '{"Rules":[{"ID":"expire-audit-logs","Status":"Enabled","Filter":{"Prefix":""},"Expiration":{"Days":30},"NoncurrentVersionExpiration":{"NoncurrentDays":30}}]}'
+cat > audit-bucket-policy.json <<EOF
+{"Version":"2012-10-17","Statement":[
+ {"Sid":"CloudTrailAclCheck","Effect":"Allow","Principal":{"Service":"cloudtrail.amazonaws.com"},
+  "Action":"s3:GetBucketAcl","Resource":"arn:aws:s3:::$AUDIT_BUCKET",
+  "Condition":{"StringEquals":{"aws:SourceArn":"$TRAIL_ARN"}}},
+ {"Sid":"CloudTrailWrite","Effect":"Allow","Principal":{"Service":"cloudtrail.amazonaws.com"},
+  "Action":"s3:PutObject","Resource":"arn:aws:s3:::$AUDIT_BUCKET/AWSLogs/$ACCOUNT_ID/*",
+  "Condition":{"StringEquals":{"aws:SourceArn":"$TRAIL_ARN","s3:x-amz-acl":"bucket-owner-full-control"}}},
+ {"Sid":"DenyInsecureTransport","Effect":"Deny","Principal":"*","Action":"s3:*",
+  "Resource":["arn:aws:s3:::$AUDIT_BUCKET","arn:aws:s3:::$AUDIT_BUCKET/*"],
+  "Condition":{"Bool":{"aws:SecureTransport":"false","aws:PrincipalIsAWSService":"false"}}},
+ {"Sid":"ReadThroughVpcEndpointOnly","Effect":"Deny","Principal":"*",
+  "Action":["s3:GetObject","s3:GetObjectVersion","s3:ListBucket","s3:ListBucketVersions"],
+  "Resource":["arn:aws:s3:::$AUDIT_BUCKET","arn:aws:s3:::$AUDIT_BUCKET/*"],
+  "Condition":{"StringNotEquals":{"aws:SourceVpce":"$S3_VPCE"},"Bool":{"aws:PrincipalIsAWSService":"false"}}}]}
+EOF
+aws s3api put-bucket-policy --bucket "$AUDIT_BUCKET" --policy file://audit-bucket-policy.json
+aws cloudtrail create-trail --name perimeter-audit --s3-bucket-name "$AUDIT_BUCKET" \
+  --is-multi-region-trail --include-global-service-events --enable-log-file-validation
+aws cloudtrail put-event-selectors --trail-name perimeter-audit \
+  --event-selectors '[{"ReadWriteType":"All","IncludeManagementEvents":true}]'
+aws cloudtrail start-logging --name perimeter-audit
+```
+
+Check `create-flow-logs`' **Unsuccessful** array as well as the command exit
+status; IAM propagation can delay initial delivery. CloudTrail delivers through
+its service principal, not your VPC endpoint. Readers need explicit IAM access;
+read S3 objects **from the VPC through the S3 gateway endpoint**. The existing
+`logs` interface endpoint lets authorized private clients query CloudWatch.
+Do not grant workloads access to delete log groups, trails or archive objects.
+Creating this trail requires account-wide CloudTrail and S3/IAM permissions;
+check for an existing organization trail before adding a duplicate paid copy.
+
+Verify **delivery**, not merely that logging is configured:
+
+```bash
+aws ec2 describe-flow-logs --filter Name=resource-id,Values="$VPC_ID" \
+  --query 'FlowLogs[].{Status:FlowLogStatus,Delivery:DeliverLogsStatus,Error:DeliverLogsErrorMessage}'
+aws logs filter-log-events --log-group-name "$FLOW_GROUP" --limit 10
+aws cloudtrail get-trail-status --name perimeter-audit
+# From an authorized host INSIDE the VPC, after delivery:
+aws s3 ls "s3://$AUDIT_BUCKET/AWSLogs/$ACCOUNT_ID/CloudTrail/" --recursive
+```
+
+Generate the allowed/refused test connections in §8 and a read-only management
+call, then check actual records after several minutes. Flow logs are best-effort
+metadata, not packet capture; a packet dropped before reaching the VPC produces
+no VPC record. CloudTrail management events are **not** application logs, SQL
+statement auditing or S3 object data events. Enable those separately for the
+services and buckets you actually use, rather than logging the audit bucket
+recursively. See [flow-log delivery permissions](https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-iam-role.html)
+and [CloudTrail bucket policies](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/create-s3-bucket-policy-for-cloudtrail.html).
+
+---
+
 ## 8. Verify the perimeter
 
 ```bash
@@ -446,6 +583,16 @@ is unreachable.
 Delete in reverse dependency order: RDS → VPC endpoints → instances → NAT/IGW →
 route tables → subnets → security groups → prefix list → VPC. Interface endpoints
 bill hourly, so remove them first if pausing.
+
+Before deleting the VPC, export any audit evidence you must keep and remove its
+flow log (`aws ec2 delete-flow-logs --flow-log-ids <flow-log-id>`). Remove the trail
+with `aws cloudtrail delete-trail --name perimeter-audit`, then delete the
+delivery role/policy and CloudWatch group only after the retention decision.
+The Terraform audit bucket deliberately has `force_destroy = false`: a destroy
+fails if retained versions remain. Preserve/migrate the archive, or explicitly
+approve deletion of all versions; do not bypass this protection casually. A
+retained archive needs a replacement approved S3 endpoint in its read policy
+before you remove the old VPC.
 
 ---
 
@@ -552,6 +699,26 @@ region — VPC resources are regional, so pick it before you start.
 
 ---
 
+### J. Logging in the console
+
+1. **CloudWatch ▸ Log groups ▸ Create** → `/perimeter/perimeter/vpc-flow` →
+   retention **30 days**. **IAM ▸ Roles ▸ Create ▸ Custom trust policy** → use
+   the trust policy in §7a with your account/region; add the delivery policy
+   scoped to that group.
+2. **VPC ▸ Your VPCs ▸ perimeter-vpc ▸ Flow logs ▸ Create flow log** → filter
+   **All**, aggregation **1 minute**, destination **CloudWatch Logs**, select
+   that group and role. Confirm delivery succeeds.
+3. **S3 ▸ Create bucket** for the audit archive: block **all** public access,
+   **Bucket owner enforced**, SSE-S3, versioning enabled. Add §7a's bucket policy
+   with your trail ARN, account and S3 endpoint; add lifecycle expiration for
+   current and noncurrent versions.
+4. **CloudTrail ▸ Trails ▸ Create trail** → `perimeter-audit`, use this bucket,
+   **Multi-region**, **Log file validation**, management events **Read + Write**.
+   Confirm logging is on and fresh objects arrive. Keep reader IAM permissions
+   separate from logging administration.
+
+---
+
 ## Build it with Terraform
 
 The same baseline as a Terraform module, in [`terraform/`](terraform/). The
@@ -584,6 +751,7 @@ allowlist = [
 | §6 Private DNS                      | Yes (`private_zone_name`)                                                    |
 | §7 Guardrails                       | The default security group is emptied. SCPs and Config rules stay manual      |
 | §7 Console and API                  | The policy is created but **not attached**, because attaching it can lock you out |
+| §7a Logging                         | On by default: VPC Flow Logs, delivery IAM, encrypted/versioned S3 and multi-region CloudTrail |
 | Public ingress subnet and ALB       | No. The module builds the VPN-only variant                                    |
 
 **Files**
@@ -591,15 +759,19 @@ allowlist = [
 - [`versions.tf`](terraform/versions.tf): Terraform and provider versions
 - [`variables.tf`](terraform/variables.tf): every input, starting with the allowlist
 - [`main.tf`](terraform/main.tf): the network, allowlist, endpoints and database
+- [`logging.tf`](terraform/logging.tf): log destinations, retention and delivery permissions
 - [`outputs.tf`](terraform/outputs.tf): IDs and addresses for your own workloads
 - [`terraform.tfvars.example`](terraform/terraform.tfvars.example): a starting point for your values
 
-> **Check before you apply.** This module was written against version 6 of
-> the `hashicorp/aws` provider. It was syntax-checked and every argument was compared
-> with the provider documentation, but it has **not** been run through
-> `terraform validate` or applied to a live account. Run `terraform validate`,
-> read the plan, and try it in a sandbox first. State is kept locally unless
-> you add a backend.
+> **Check before you apply.** Validated with Terraform 1.13.5 and
+> `hashicorp/aws` 6.75.0; logging's mocked plan tests also pass. It has **not**
+> been applied to a live account. Run `terraform validate`, read the plan and
+> test delivery in a sandbox. State is local unless you add a backend.
+
+Run `terraform test` with Terraform **1.7+** for the tests in
+[`tests/logging.tftest.hcl`](terraform/tests/logging.tftest.hcl). They use mock
+providers, check defaults/disabled logging/invalid retention, and create no
+cloud resources. They do not prove live log delivery or real IAM permissions.
 
 ---
 
@@ -616,9 +788,11 @@ you pay for is each private door you open.
 | Site-to-Site VPN connection              | $0.05/hour                    | $36.50          |
 | RDS `db.t3.micro` PostgreSQL with 20 GB  | $0.018/hour + $0.115/GB-month | $15.44          |
 | Secrets Manager secret (the DB password) | $0.40/month                   | $0.40           |
+| VPC Flow Logs / CloudWatch Logs          | Log ingestion and retained GB; querying is extra | By usage |
+| CloudTrail management trail / S3 archive | First management-event copy has no trail delivery charge; extra copies and S3 storage/requests bill | By usage |
 
 Built as written, the baseline is about $125 a month before traffic and
-compute, and the interface endpoints are most of that. Create only the
+compute **and logging usage**, and the interface endpoints are most of that. Create only the
 endpoints your workloads actually call: each one you leave out saves $7.30 a
 month, and each extra AZ you place them in adds the same again.
 
@@ -712,6 +886,8 @@ preference:
 - [ ] Interface endpoints created with private DNS for every service in use; S3/DynamoDB gateway endpoints on the private route table.
 - [ ] RDS `--no-publicly-accessible`, in private subnets.
 - [ ] Default SG emptied; SCP/Config rules forbid public exposure.
+- [ ] VPC Flow Logs deliver accepted/rejected traffic; CloudTrail management events reach the private, encrypted archive with retention configured.
+- [ ] Log readers are authorized separately from administrators; retained audit evidence is preserved before teardown.
 - [ ] Console and API calls are denied outside the allowlist and the VPC (SCP or IAM deny), with a tested break-glass role.
 - [ ] The way back in is tested: a second allowlisted range, Session Manager, and the break-glass role.
 - [ ] Verification §8 passes from both an allowlisted and a non-allowlisted source.

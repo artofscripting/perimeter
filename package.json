@@ -1,0 +1,12 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "diagrams": "node scripts",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "@iconify-json/mdi": "1.2.3",
+    "puppeteer": "23.11.1"
+  }
+}

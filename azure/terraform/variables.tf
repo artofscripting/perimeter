@@ -114,3 +114,32 @@ variable "conditional_access_state" {
     error_message = "Use enabled, disabled or enabledForReportingButNotEnforced."
   }
 }
+
+variable "enable_logging" {
+  description = "Enable private Log Analytics, subscription Activity Log export, blob access logs and VNet flow logs."
+  type        = bool
+  default     = true
+}
+
+variable "log_retention_days" {
+  description = "Log Analytics and VNet flow-log retention in days."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.log_retention_days >= 30 && var.log_retention_days <= 730 && floor(var.log_retention_days) == var.log_retention_days
+    error_message = "Log retention must be a whole number from 30 to 730 days."
+  }
+}
+
+variable "network_watcher_name" {
+  description = "Existing regional Network Watcher. Null uses NetworkWatcher_<location>; enable Network Watcher before applying."
+  type        = string
+  default     = null
+}
+
+variable "network_watcher_resource_group_name" {
+  description = "Resource group of the existing regional Network Watcher."
+  type        = string
+  default     = "NetworkWatcherRG"
+}

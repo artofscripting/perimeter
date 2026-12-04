@@ -24,7 +24,27 @@ safely:
 
 ## Reference architecture
 
-![AWS public edge: users hit CloudFront+WAF, then an ALB web gateway in a public edge VPC, which forwards to private app workloads peered in the baseline VPC; Network Firewall inspects egress](public-edge.svg)
+```mermaid
+flowchart TB
+  users["Public users"] -->|HTTPS| cdn["CloudFront: CDN and TLS<br/>AWS WAF: managed rules and rate limit"]
+  subgraph edge["Edge VPC: 10.1.0.0/16"]
+    alb["Internet-facing ALB<br/>Optional OIDC / Cognito authentication"]
+    firewall["AWS Network Firewall<br/>Egress inspection"]
+    nat["NAT gateway"]
+    firewall --> nat
+  end
+  subgraph private["Private app VPC: 10.0.0.0/16"]
+    app["ECS Fargate / EC2<br/>No public IP; ALB security group only"]
+    endpoints["Private endpoints and DNS"]
+    app --> endpoints
+  end
+  cdn -->|CloudFront origin restrictions| alb
+  alb -->|VPC peering| app
+  app -->|Egress| firewall
+  nat --> internet["Internet"]
+  endpoints --> services["RDS, S3, Secrets Manager"]
+  admin["Known IP allowlist"] -->|Admin access| app
+```
 
 <details>
 <summary>Text version of the diagram</summary>
@@ -322,6 +342,65 @@ publish employee apps.
 
 ---
 
+## Enable edge logging
+
+Keep the [baseline audit and flow logging](README.md#7a-enable-logging).
+The baseline Terraform module creates those destinations; it does **not**
+create the edge resources. Add an **ALL** flow log for the edge VPC using the
+baseline delivery role/group, and configure request/inspection logs separately:
+
+```bash
+ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+WAF_ARN=$(aws wafv2 list-web-acls --scope CLOUDFRONT --region us-east-1 \
+  --query "WebACLs[?Name=='perimeter-waf'].ARN | [0]" --output text)
+# CloudFront WAF logs stay in us-east-1 even when the app is elsewhere.
+aws logs create-log-group --region us-east-1 --log-group-name aws-waf-logs-perimeter
+aws logs put-retention-policy --region us-east-1 \
+  --log-group-name aws-waf-logs-perimeter --retention-in-days 30
+aws wafv2 put-logging-configuration --region us-east-1 \
+  --logging-configuration "{\"ResourceArn\":\"$WAF_ARN\",\"LogDestinationConfigs\":[\"arn:aws:logs:us-east-1:$ACCOUNT_ID:log-group:aws-waf-logs-perimeter\"],\"RedactedFields\":[{\"SingleHeader\":{\"Name\":\"authorization\"}},{\"SingleHeader\":{\"Name\":\"cookie\"}},{\"QueryString\":{}}]}"
+
+# Only if Network Firewall is deployed:
+for GROUP in /perimeter/edge/network-flow /perimeter/edge/network-alert; do
+  aws logs create-log-group --log-group-name "$GROUP"
+  aws logs put-retention-policy --log-group-name "$GROUP" --retention-in-days 30
+done
+aws network-firewall update-logging-configuration --firewall-name <firewall-name> \
+  --logging-configuration '{"LogDestinationConfigs":[{"LogType":"FLOW","LogDestinationType":"CloudWatchLogs","LogDestination":{"logGroup":"/perimeter/edge/network-flow"}},{"LogType":"ALERT","LogDestinationType":"CloudWatchLogs","LogDestination":{"logGroup":"/perimeter/edge/network-alert"}}]}'
+```
+
+For **ALB access logs**, create a separate private **SSE-S3** bucket in the ALB's
+region with 30-day lifecycle retention and all public access blocked. Grant
+`logdelivery.elasticloadbalancing.amazonaws.com` only `s3:PutObject` on
+`<bucket-arn>/alb/AWSLogs/<account-id>/*`, using the
+[ALB delivery policy](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/enable-access-logging.html).
+Do not assume the CloudTrail-only bucket policy permits ALB delivery. Then:
+
+```bash
+aws elbv2 modify-load-balancer-attributes --load-balancer-arn "$ALB_ARN" \
+  --attributes Key=access_logs.s3.enabled,Value=true \
+    Key=access_logs.s3.bucket,Value=<edge-log-bucket> \
+    Key=access_logs.s3.prefix,Value=alb
+```
+
+In the console, **ALB ▸ Attributes ▸ Monitoring ▸ Access logs** configures that
+bucket; **CloudFront ▸ Distribution ▸ Logging** enables **standard logging v2**
+to a separately authorized destination with retention. Prefer v2 over legacy
+S3 logging, which has different ACL requirements. **WAF ▸ Web ACL ▸ Logging**
+and **Network Firewall ▸ Firewall details ▸ Logging** configure the groups above.
+Delivery needs the relevant log-delivery IAM/resource policies; keep grants
+service-specific and do not overwrite existing destinations without review.
+
+Generate one normal request and the WAF-blocked test below. Verify fresh
+CloudFront/ALB request records, a WAF record with the expected terminating rule,
+and firewall records after a test egress connection. Logs are asynchronous and
+best-effort. Redact credentials/cookies and avoid sensitive query strings;
+WAF log redaction does **not** redact sampled requests, so disable sampling or
+configure WAF data protection separately if necessary. Give readers narrowly
+scoped access, use private S3 access, and retain evidence before teardown.
+
+---
+
 ## Guardrails
 
 - **WAF logging** to CloudWatch Logs / S3 + **AWS WAF Bot Control** if you see
@@ -358,6 +437,11 @@ curl -s "https://app.example.com/?q=<script>alert(1)</script>" -o /dev/null -w '
 Remove the edge in reverse dependency order. This takes the public entry point
 away and leaves the private baseline untouched. The ALB, Network Firewall and
 NAT gateway bill by the hour, so delete those first if you are only pausing.
+
+Disable edge log delivery/delete its logging configuration and edge VPC flow
+log before removing the corresponding resources. Preserve the CloudWatch
+groups and S3 logs until the retention decision is approved; do not delete the
+baseline trail or shared baseline logging role/group.
 
 ```bash
 # 1. Remove the app.example.com alias record in Route 53, then disable and delete
@@ -517,9 +601,10 @@ All of the above can be built in the console. Set your **Region** first.
 | Network Firewall endpoint, per AZ   | $0.395/hour + $0.065/GB                                                     | $288.35         |
 | Fargate task, 0.5 vCPU and 1 GB     | $0.04048 per vCPU-hour + $0.004445 per GB-hour                              | $18.02          |
 | VPC peering                         | No hourly charge                                                            | $0              |
+| Request, WAF, firewall and edge flow logs | CloudWatch/S3 ingestion, storage, requests and queries                      | By usage        |
 
 Network Firewall is the expensive piece. With it, the edge is about $314 a
-month before traffic and compute; a NAT gateway associated with the firewall
+month before traffic, compute and logging; a NAT gateway associated with the firewall
 has its own hourly and processing charges waived. Without it (the simpler
 alternative in §5), the load balancer, NAT gateway and WAF come to about $58.
 
@@ -540,6 +625,7 @@ alternative in §5), the load balancer, NAT gateway and WAF come to about $58.
 - [ ] App stays private with no public IP; all state/secrets reached over the baseline's private endpoints.
 - [ ] Public-but-authenticated apps offload login at the ALB/CloudFront (Cognito/OIDC) or use Verified Access.
 - [ ] TLS 1.2+ only, ACM certs, WAF + ALB logging on.
+- [ ] CloudFront, ALB, WAF, edge flow and deployed firewall logs deliver fresh records; retention, redaction and reader access are reviewed.
 - [ ] Verification above passes.
 
 ---

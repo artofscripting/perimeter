@@ -63,6 +63,38 @@ other origins and any outbound request.
 > `python -m http.server` (then open `http://localhost:8000`), or just rely on
 > GitHub Pages, which serves over HTTP.
 
+### Updating diagrams
+
+The Mermaid blocks in this README and the six guides are the diagram source.
+GitHub renders them directly; the website uses generated light and dark SVGs
+to retain its strict content security policy. Those SVGs are drawn from layout
+specs in `scripts/diagrams.js` (rendered by `scripts/diagram-kit.js`), so when
+you edit a Mermaid block, update the matching spec too, then run `npm ci` and
+`npm run diagrams` and commit the updated SVGs with the Markdown. Each SVG
+records a hash of its Mermaid source, so `npm test` fails until both are
+regenerated together. Icons are from
+[Material Design Icons](https://pictogrammers.com/library/mdi/) (Apache-2.0)
+and are embedded at build time; generation needs only Node.js.
+Cloud logos and the social card are separate artwork.
+Run `npm test` to check source/image synchronization and browser rendering,
+including label overflow, light/dark themes, mobile widths, print and
+failed-image fallback. The tests need a Chrome-compatible browser: Puppeteer
+normally downloads its own; to use an existing installation, set
+`PUPPETEER_SKIP_DOWNLOAD=true` before `npm ci` and `PUPPETEER_EXECUTABLE_PATH`
+to its executable before `npm test`.
+
+### Logging
+
+All three baseline Terraform modules now enable network and audit logging.
+The guides include CLI/console setup, delivery verification, reader permissions,
+retention and teardown: [AWS](aws/README.md#7a-enable-logging),
+[Azure](azure/README.md#6a-enable-logging) and
+[Google Cloud](gcp/README.md#6a-enable-logging). Public-edge guides add request,
+WAF and firewall logging. Default operational retention is 30 days; built-in
+audit retention and versioned archives have the documented exceptions.
+Logging adds usage costs and requires account/subscription/project-wide
+permissions for audit configuration. These are logs, not new alerts.
+
 ## Guides
 
 Each cloud has **two guides**: a fully-private **baseline**, and a **public edge**
@@ -77,7 +109,17 @@ public app (optionally behind a login) while the app itself stays private.
 
 ## The common pattern
 
-![The shared model: an IP allowlist feeding one VPC of private assets reached over private endpoints](architecture.svg)
+```mermaid
+flowchart TB
+  known["Known networks: HQ, VPN, admins"] --> allow["One IP allowlist"]
+  subgraph network["One VPC / VNet"]
+    app["Private workloads<br/>No public or external IP"]
+    endpoints["Private endpoints<br/>Private DNS"]
+    app --> endpoints
+  end
+  allow -->|Trusted sources only| app
+  endpoints --> services["Managed services<br/>Public access disabled"]
+```
 
 <details>
 <summary>Text version of the diagram</summary>

@@ -92,3 +92,20 @@ variable "break_glass_role_name" {
   type        = string
   default     = "perimeter-break-glass"
 }
+
+variable "enable_logging" {
+  description = "Enable VPC Flow Logs and an account-wide, multi-region CloudTrail management-event trail."
+  type        = bool
+  default     = true
+}
+
+variable "log_retention_days" {
+  description = "CloudWatch retention and S3 current/noncurrent version expiration. Noncurrent versions have an additional retention period."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = contains([30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653], var.log_retention_days)
+    error_message = "Use a supported CloudWatch retention period of at least 30 days."
+  }
+}

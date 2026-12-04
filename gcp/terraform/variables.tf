@@ -101,7 +101,7 @@ variable "access_policy_id" {
 variable "restricted_services" {
   description = "Services the perimeter guards."
   type        = list(string)
-  default     = ["storage.googleapis.com", "sqladmin.googleapis.com", "secretmanager.googleapis.com"]
+  default     = ["storage.googleapis.com", "sqladmin.googleapis.com", "secretmanager.googleapis.com", "logging.googleapis.com"]
 }
 
 variable "organization_id" {
@@ -114,4 +114,26 @@ variable "admin_group_id" {
   description = "ID of the administrators' group to bind to the access level, which gates the console and every API for its members. Leave null until you have another administrators' group with no binding as the way back in."
   type        = string
   default     = null
+}
+
+variable "log_retention_days" {
+  description = "Retention of the dedicated regional log bucket. Built-in _Required and _Default buckets retain their own settings."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.log_retention_days >= 1 && var.log_retention_days <= 3650 && floor(var.log_retention_days) == var.log_retention_days
+    error_message = "Log retention must be a whole number from 1 to 3650 days."
+  }
+}
+
+variable "flow_log_sampling" {
+  description = "Secondary VPC Flow Logs sampling rate. Firewall decision logs are enabled separately."
+  type        = number
+  default     = 0.5
+
+  validation {
+    condition     = var.flow_log_sampling > 0 && var.flow_log_sampling <= 1
+    error_message = "Flow-log sampling must be greater than zero and at most one."
+  }
 }
