@@ -206,6 +206,9 @@ flowchart TB
 
 Each baseline also ships as a **Terraform module** (`aws/terraform`,
 `azure/terraform`, `gcp/terraform`) in which the allowlist is a single variable.
+Each public edge has one too (`aws/terraform-edge`, `azure/terraform-edge`,
+`gcp/terraform-edge`), applied after its baseline; the expensive parts
+(network firewalls, internet egress) are off until you ask for them.
 
 Each guide is self-contained: reference architecture, copy-pasteable CLI **and a
 full click-by-click console/portal walkthrough** for when CLI isn't an option,

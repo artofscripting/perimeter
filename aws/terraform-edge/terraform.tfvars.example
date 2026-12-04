@@ -1,0 +1,35 @@
+# Copy to terraform.tfvars and edit. Anything left out keeps its default.
+
+region = "us-east-1"
+
+# ---- From the baseline module. In ../terraform run: terraform output
+app_vpc_id            = "vpc-0123456789abcdef0"   # output vpc_id
+app_route_table_ids   = ["rtb-0123456789abcdef0"] # output private_route_table_id
+app_security_group_id = "sg-0123456789abcdef0"    # output workload_security_group_id
+app_vpc_cidr          = "10.0.0.0/16"             # output vpc_cidr
+
+# Private addresses of whatever serves the app on HTTPS in the baseline VPC.
+app_private_ips   = ["10.0.1.10"]
+app_port          = 443
+health_check_path = "/healthz"
+
+# ---- Public name. Both certificates must cover the hostname and be issued.
+hostname                   = "app.example.com"
+alb_certificate_arn        = "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000" # in var.region
+cloudfront_certificate_arn = "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000" # always us-east-1
+
+# Uncomment to have Terraform point the hostname at CloudFront.
+# route53_zone_id = "Z0123456789ABCDEFGHIJ"
+
+# ---- WAF. Start in count mode, read the logs, then switch to "block".
+waf_mode       = "count"
+waf_rate_limit = 2000
+
+# ---- Logging.
+enable_logging     = true
+log_retention_days = 30
+
+# ---- Network Firewall (section 5). Uncomment to add it and its NAT gateway.
+# It bills by the hour and is the expensive piece of the edge.
+# create_network_firewall = true
+# egress_allowed_domains  = ["api.stripe.com", ".amazonaws.com"]

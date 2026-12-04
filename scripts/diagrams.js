@@ -151,7 +151,8 @@ function edge(p, d, o) {
       { type: "edge", kind: "public", points: [[400, 222], [400, 298]], label: d.origin, at: [412, 244] },
       // Bends right of the private network's tab instead of crossing it.
       { type: "edge", kind: "public", points: [[420, 406], [420, 450], [580, 450], [580, row1 - 2]], label: d.peering, at: [594, 444] },
-      { type: "edge", kind: "private", points: [[720, top], [720, 408]], label: "inspected egress", at: [732, 446] },
+      // Not on AWS: a peering connection does not carry internet-bound traffic.
+      ...d.egress === false ? [] : [{ type: "edge", kind: "private", points: [[720, top], [720, 408]], label: "inspected egress", at: [732, 446] }],
       { type: "edge", kind: "private", points: [[492, row1 + Math.max(row1Height, appHeight)], [492, 732 + shift]], label: p.inside, at: [504, 722 + shift] },
       ...ubuntuBottom ? [{ type: "edge", kind: "private", points: [[790, ubuntuBottom], [790, 732 + shift]], label: "agent logs", at: [802, 712 + shift] }] : [],
       { type: "edge", kind: "private", points: [[632, row2 + 51], [650, row2 + 51]] },
@@ -251,13 +252,14 @@ export const buildDiagrams = (o = {}) => [
   ["aws/public-edge.md", "aws/public-edge", edge(clouds.aws, {
     signIn: ["gateway", "+ OIDC sign-in · %s"],
     title: "AWS — Public edge in front of the private VPC",
-    subtitle: "CloudFront + WAF → ALB web gateway → private app in the baseline VPC · Network Firewall inspects egress",
+    subtitle: "CloudFront + WAF → ALB web gateway → private app in the baseline VPC · Network Firewall inspects the edge",
+    egress: false,
     cdn: { icon: "web-check", title: "Amazon CloudFront · CDN + TLS", lines: ["global edge, caching"] },
     waf: "AWS WAF · managed rules + rate limit",
     origin: "origin locked: CloudFront only",
     edgeNetwork: "Edge VPC · 10.1.0.0/16",
     gateway: { title: "Application Load Balancer", lines: ["internet-facing · public subnets", "10.1.0.0/24, 10.1.1.0/24"], tag: "+ optional OIDC / Cognito auth" },
-    firewall: { title: "AWS Network Firewall", lines: ["stateful egress inspection", "domain allowlist", "NAT → internet (egress)"] },
+    firewall: { title: "AWS Network Firewall", lines: ["inspects edge VPC traffic", "domain allowlist", "app egress: Transit Gateway"] },
     peering: "VPC peering",
     privateNetwork: "Private VPC · 10.0.0.0/16",
     badge: "no public IP · gateway-only",

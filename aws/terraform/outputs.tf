@@ -3,6 +3,11 @@ output "vpc_id" {
   value       = aws_vpc.this.id
 }
 
+output "vpc_cidr" {
+  description = "Range of the VPC. The public-edge module takes it as app_vpc_cidr."
+  value       = aws_vpc.this.cidr_block
+}
+
 output "app_subnet_id" {
   description = "Subnet for private workloads."
   value       = aws_subnet.app.id

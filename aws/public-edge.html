@@ -50,14 +50,17 @@ safely:</p>
 the only thing that accepts public requests.</li>
 <li>A <strong>WAF</strong> — <strong>AWS WAF</strong> with managed rule groups + rate limiting — filters those
 requests, fronted by <strong>CloudFront</strong> (CDN + TLS + global edge).</li>
-<li>A <strong>network firewall</strong> — <strong>AWS Network Firewall</strong> — inspects and controls
-egress so a compromised app can&#39;t exfiltrate or call out freely.</li>
+<li>A <strong>network firewall</strong> — <strong>AWS Network Firewall</strong> — inspects what enters and
+leaves the edge VPC, with a domain allowlist for anything that calls out
+from it.</li>
 <li>The <strong>app itself stays private</strong> in the baseline VPC with <strong>no public IP</strong>; only
 the ALB can reach it, and the ALB only accepts traffic CloudFront sends.</li>
 </ul>
 <blockquote>
 <p><strong>No CLI access?</strong> Every step below has a click-by-click equivalent in
 <a href="#doing-it-by-hand-web-console">Doing it by hand (web console)</a>.</p>
+<p><strong>Prefer infrastructure as code?</strong> The same build is a Terraform module: see
+<a href="#build-it-with-terraform">Build it with Terraform</a>.</p>
 </blockquote>
 <hr>
 <h2 id="reference-architecture">Reference architecture</h2>
@@ -76,7 +79,7 @@ the ALB can reach it, and the ALB only accepts traffic CloudFront sends.</li>
  ┌───────────────────────────────── Edge VPC  10.1.0.0/16 ──────────────────────────┐
  │  Public subnets 10.1.0.0/24, 10.1.1.0/24                                           │
  │    [ Internet-facing ALB ]  (optional OIDC/Cognito auth at the listener)           │
- │  Firewall subnets 10.1.2.0/24 …  [ AWS Network Firewall ]  → NAT → internet (egress)│
+ │  Firewall subnet 10.1.2.0/24    [ AWS Network Firewall ]  inspects edge traffic     │
  └───────────────────────────────┬──────────────────────────────────────────────────┘
                                  │  VPC peering (or Transit Gateway)
                                  ▼
@@ -127,7 +130,7 @@ the ALB can reach it, and the ALB only accepts traffic CloudFront sends.</li>
 <hr>
 <h2 id="1-create-the-edge-vpc">1. Create the edge VPC</h2>
 <p>A separate VPC with public subnets (for the ALB, across two AZs), firewall
-subnets (for Network Firewall endpoints), and a NAT for inspected egress.</p>
+subnets (for Network Firewall endpoints).</p>
 <pre><code class="language-bash">EDGE_VPC=$(aws ec2 create-vpc --cidr-block 10.1.0.0/16 \
   --tag-specifications &#39;ResourceType=vpc,Tags=[{Key=Name,Value=perimeter-edge}]&#39; \
   --query &#39;Vpc.VpcId&#39; --output text)
@@ -148,8 +151,7 @@ aws ec2 attach-internet-gateway --vpc-id &quot;$EDGE_VPC&quot; --internet-gatewa
 <p>Routing with Network Firewall is <em>order-sensitive</em>: the IGW ingress route and
 the public-subnet default route both point at the firewall endpoint so traffic
 is inspected in both directions. See §5; if you skip Network Firewall, the
-public subnets route <code>0.0.0.0/0 → IGW</code> directly and a NAT gateway handles app
-egress.</p>
+public subnets route <code>0.0.0.0/0 → IGW</code> directly.</p>
 </blockquote>
 <hr>
 <h2 id="2-peer-the-edge-vpc-to-the-private-app-vpc">2. Peer the edge VPC to the private app VPC</h2>
@@ -230,24 +232,43 @@ aws wafv2 create-web-acl --region us-east-1 --cli-input-json file://waf.json
 metrics for false positives, then switch to block. Add managed groups for your
 stack (SQLi, Linux/Windows, PHP, Bot Control) as needed.</p>
 <hr>
-<h2 id="5-the-network-firewall-egress-inspection">5. The network firewall (egress inspection)</h2>
-<p><strong>AWS Network Firewall</strong> gives you stateful inspection and domain-based egress
-allow-listing, so the app can only call out to approved destinations.</p>
-<pre><code class="language-bash"># 1) A rule group that allows egress only to approved domains
+<h2 id="5-the-network-firewall">5. The network firewall</h2>
+<p><strong>AWS Network Firewall</strong> gives the edge VPC stateful inspection and a domain
+allowlist. Everything that enters or leaves the edge VPC passes the firewall
+endpoint, and anything in it that calls out may reach only approved domains.</p>
+<pre><code class="language-bash"># 1) A rule group that allows outbound connections only to approved domains
 aws network-firewall create-rule-group --rule-group-name egress-allow --type STATEFUL --capacity 100 \
   --rule-group &#39;{&quot;RulesSource&quot;:{&quot;RulesSourceList&quot;:{&quot;TargetTypes&quot;:[&quot;TLS_SNI&quot;,&quot;HTTP_HOST&quot;],
     &quot;Targets&quot;:[&quot;api.stripe.com&quot;,&quot;.amazonaws.com&quot;],&quot;GeneratedRulesType&quot;:&quot;ALLOWLIST&quot;}}}&#39;
 # 2) A policy referencing it, 3) a firewall in the firewall subnet, then
-#    point the edge route tables at the firewall endpoint (ingress + egress).
+#    point the edge route tables at the firewall endpoint (both directions).
 </code></pre>
-<p>Then wire routing so traffic is inspected: IGW edge-association route
-<code>10.1.0.0/24 → firewall-endpoint</code>; public-subnet default route
-<code>0.0.0.0/0 → firewall-endpoint</code>; firewall-subnet default route <code>0.0.0.0/0 → NAT</code>
-→ IGW. This is the AWS &quot;distributed&quot; inspection pattern.</p>
+<p>Then wire the routing so traffic is inspected both ways. This is the AWS
+&quot;distributed&quot; inspection pattern:</p>
+<ul>
+<li><strong>Internet gateway route table</strong> (an edge association): each public subnet
+range, <code>10.1.0.0/24</code> and <code>10.1.1.0/24</code> → the firewall endpoint.</li>
+<li><strong>Public subnets</strong>: <code>0.0.0.0/0</code> → the firewall endpoint.</li>
+<li><strong>Firewall subnet</strong>: <code>0.0.0.0/0</code> → the internet gateway.</li>
+</ul>
+<p>If something in the edge VPC needs a NAT gateway, put it in a public subnet so
+its traffic is inspected too. The firewall subnet itself routes straight to
+the internet gateway: sending it through a NAT gateway would rewrite the load
+balancer&#39;s replies and break them.</p>
 <blockquote>
-<p>Simpler alternative if you don&#39;t need L7 egress control: skip Network Firewall,
-route public subnets to the IGW, and put a <strong>NAT gateway</strong> in a public subnet
-for app egress. You still have the ALB + WAF in front.</p>
+<p><strong>What this does not do: filter the app&#39;s own outbound traffic.</strong> AWS does
+not carry internet-bound traffic across a VPC peering connection, so a
+workload in the baseline VPC cannot send its egress to a firewall or NAT
+gateway in the edge VPC. The baseline app has no internet egress at all,
+which is the safest setting. If it must call external APIs, replace the
+peering with a <strong>Transit Gateway</strong> and route the app VPC&#39;s default route
+through an inspection VPC, or put a Network Firewall and NAT gateway in the
+app VPC itself.</p>
+</blockquote>
+<blockquote>
+<p>Simpler alternative: skip Network Firewall and route the public subnets to
+the internet gateway. You still have the ALB + WAF in front, and the app
+still has no way out.</p>
 </blockquote>
 <hr>
 <h2 id="6-cdn-at-the-edge-lock-the-origin-recommended">6. CDN at the edge + lock the origin (recommended)</h2>
@@ -538,8 +559,8 @@ reputation</em>; add a <strong>Rate-based rule</strong> (e.g. 2000 / 5 min / IP)
 <li><strong>VPC ▸ Network Firewall ▸ Firewall policies ▸ Create</strong> with a stateful
 domain <strong>allowlist</strong> rule group; <strong>Create firewall</strong> in the firewall subnet;
 then edit the edge route tables for distributed inspection (IGW→firewall,
-public→firewall, firewall→NAT→IGW). <em>Or</em> skip it and add a <strong>NAT gateway</strong> for
-app egress.</li>
+public→firewall, firewall→IGW). It is optional: without it, the public
+subnets route straight to the internet gateway.</li>
 </ol>
 <h3 id="f-cdn-lock-origin">F. CDN + lock origin</h3>
 <ol start="9">
@@ -586,6 +607,118 @@ console removes its subnets, route tables, security groups and internet
 gateway with it.</li>
 </ol>
 <hr>
+<h2 id="build-it-with-terraform">Build it with Terraform</h2>
+<p>The same edge as a Terraform module, in <a href="https://github.com/artofscripting/perimeter/tree/main/aws/terraform-edge/"><code>terraform-edge/</code></a>.
+It builds on the <a href="./#build-it-with-terraform">baseline module</a>: apply
+that first, then hand four of its outputs to this one.</p>
+<pre><code class="language-bash">cd aws/terraform
+terraform output vpc_id vpc_cidr private_route_table_id workload_security_group_id
+
+cd ../terraform-edge
+cp terraform.tfvars.example terraform.tfvars     # then put your real values in it
+terraform init
+terraform plan                                    # read it before you apply
+terraform apply
+terraform output cloudfront_domain_name           # point the hostname here
+</code></pre>
+<pre><code class="language-hcl"># terraform.tfvars
+region   = &quot;us-east-1&quot;
+hostname = &quot;app.example.com&quot;
+
+app_vpc_id            = &quot;&lt;vpc_id from the baseline&gt;&quot;
+app_vpc_cidr          = &quot;10.0.0.0/16&quot;
+app_route_table_ids   = [&quot;&lt;private_route_table_id from the baseline&gt;&quot;]
+app_security_group_id = &quot;&lt;workload_security_group_id from the baseline&gt;&quot;
+app_private_ips       = [&quot;10.0.1.10&quot;]
+
+alb_certificate_arn        = &quot;&lt;ACM certificate in your region&gt;&quot;
+cloudfront_certificate_arn = &quot;&lt;ACM certificate in us-east-1&gt;&quot;
+
+waf_mode = &quot;count&quot;                 # read the logs, then switch to &quot;block&quot;
+# create_network_firewall = true   # about $288 a month
+</code></pre>
+<p><code>app_private_ips</code> must be something that answers HTTPS on <code>app_port</code> and
+<code>health_check_path</code>. The baseline&#39;s Ubuntu host does not: it serves nothing on
+443, so pointed at it the site returns <code>503</code>.</p>
+<p>The module builds the finished state directly. The load balancer&#39;s security
+group never opens to the world, the listener answers <code>403</code> unless the request
+carries the secret header CloudFront adds, and that secret is generated for
+you (<code>terraform output -raw origin_secret</code>).</p>
+<table>
+<thead>
+<tr>
+<th>Part of this guide</th>
+<th>In the module</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>§1 Edge VPC</td>
+<td>Yes. Overlapping ranges are refused at plan time</td>
+</tr>
+<tr>
+<td>§2 Peering</td>
+<td>Yes, with routes both ways</td>
+</tr>
+<tr>
+<td>§3 Load balancer and the app&#39;s rule</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>§3 ACM certificates</td>
+<td>No. Pass their ARNs; CloudFront&#39;s must be in us-east-1</td>
+</tr>
+<tr>
+<td>§4 WAF web ACL</td>
+<td>Yes. <code>waf_mode</code> starts every rule in count mode</td>
+</tr>
+<tr>
+<td>§5 Network Firewall</td>
+<td>Opt-in (<code>create_network_firewall</code>, <code>egress_allowed_domains</code>)</td>
+</tr>
+<tr>
+<td>§6 CloudFront and the origin lock</td>
+<td>Yes, both locks. Caching is off until you choose a cache policy</td>
+</tr>
+<tr>
+<td>§6 DNS record</td>
+<td>Opt-in (<code>route53_zone_id</code>)</td>
+</tr>
+<tr>
+<td>Authentication at the listener</td>
+<td>No. A comment on the listener rule shows where it goes</td>
+</tr>
+<tr>
+<td>Edge logging</td>
+<td>On by default (<code>enable_logging</code>): WAF, edge flow log, ALB access logs, firewall logs. CloudFront standard logging is not included</td>
+</tr>
+</tbody></table>
+<p><strong>Files</strong></p>
+<ul>
+<li><a href="https://github.com/artofscripting/perimeter/blob/main/aws/terraform-edge/versions.tf"><code>versions.tf</code></a>: Terraform and provider versions, and the us-east-1 provider CloudFront needs</li>
+<li><a href="https://github.com/artofscripting/perimeter/blob/main/aws/terraform-edge/variables.tf"><code>variables.tf</code></a>: every input</li>
+<li><a href="https://github.com/artofscripting/perimeter/blob/main/aws/terraform-edge/main.tf"><code>main.tf</code></a>: the edge VPC, peering, load balancer and the app&#39;s rule</li>
+<li><a href="https://github.com/artofscripting/perimeter/blob/main/aws/terraform-edge/waf.tf"><code>waf.tf</code></a>: the web ACL and its rules</li>
+<li><a href="https://github.com/artofscripting/perimeter/blob/main/aws/terraform-edge/firewall.tf"><code>firewall.tf</code></a>: Network Firewall and the inspection routing</li>
+<li><a href="https://github.com/artofscripting/perimeter/blob/main/aws/terraform-edge/cloudfront.tf"><code>cloudfront.tf</code></a>: the distribution, the origin secret and the DNS record</li>
+<li><a href="https://github.com/artofscripting/perimeter/blob/main/aws/terraform-edge/logging.tf"><code>logging.tf</code></a>: log groups, the access-log bucket and their delivery policies</li>
+<li><a href="https://github.com/artofscripting/perimeter/blob/main/aws/terraform-edge/outputs.tf"><code>outputs.tf</code></a>: addresses, IDs and the origin secret</li>
+<li><a href="https://github.com/artofscripting/perimeter/blob/main/aws/terraform-edge/terraform.tfvars.example"><code>terraform.tfvars.example</code></a>: a starting point for your values</li>
+</ul>
+<blockquote>
+<p><strong>Check before you apply.</strong> Validated with Terraform 1.13.5,
+<code>hashicorp/aws</code> 6.75.0 and <code>hashicorp/random</code> 3.9.1, and its mocked plan
+tests pass. It has <strong>not</strong> been applied to a live account. Run
+<code>terraform validate</code>, read the plan and try it in a sandbox first. The
+origin secret is stored in the Terraform state, so protect the state. State
+is local unless you add a backend.</p>
+</blockquote>
+<p>Run <code>terraform test</code> with Terraform <strong>1.11+</strong> for
+<a href="https://github.com/artofscripting/perimeter/blob/main/aws/terraform-edge/tests/edge.tftest.hcl"><code>tests/edge.tftest.hcl</code></a>. Mocked plans
+check that the load balancer admits only CloudFront, that forwarding requires
+the secret header, that the app trusts only the load balancer, the WAF modes,
+that the firewall is absent unless asked for, and log retention. They create
+nothing and do not prove live behaviour.</p>
+<hr>
 <h2 id="what-it-costs">What it costs</h2>
 <table>
 <thead>
@@ -616,7 +749,7 @@ gateway with it.</li>
 <td>$16.43</td>
 </tr>
 <tr>
-<td>NAT gateway</td>
+<td>NAT gateway, only if the edge VPC needs one</td>
 <td>$0.045/hour + $0.045/GB</td>
 <td>$32.85</td>
 </tr>
@@ -644,7 +777,7 @@ gateway with it.</li>
 <p>Network Firewall is the expensive piece. With it, the edge is about $314 a
 month before traffic, compute and logging; a NAT gateway associated with the firewall
 has its own hourly and processing charges waived. Without it (the simpler
-alternative in §5), the load balancer, NAT gateway and WAF come to about $58.</p>
+alternative in §5), the load balancer and WAF come to about $25.</p>
 <blockquote>
 <p>List prices in US dollars for US East (N. Virginia), checked in December 2026 and
 shown at 730 hours a month. Data transfer, storage and compute come on top.
@@ -658,7 +791,7 @@ Prices change and differ by region, so confirm with the
 <li><input disabled="" type="checkbox"> Public ALB is the only internet-facing listener; app SG accepts 443 from the ALB SG only.</li>
 <li><input disabled="" type="checkbox"> WAF web ACL (managed rules + rate limit) is associated with CloudFront (and/or the ALB).</li>
 <li><input disabled="" type="checkbox"> CloudFront fronts the ALB; origin locked by secret header <strong>and</strong> the CloudFront prefix list.</li>
-<li><input disabled="" type="checkbox"> Network Firewall inspects egress (or a NAT handles egress if L7 control isn&#39;t needed).</li>
+<li><input disabled="" type="checkbox"> If you built §5, Network Firewall inspects everything entering and leaving the edge VPC. The app&#39;s own egress stays closed, or goes through a Transit Gateway to an inspection VPC.</li>
 <li><input disabled="" type="checkbox"> App stays private with no public IP; all state/secrets reached over the baseline&#39;s private endpoints.</li>
 <li><input disabled="" type="checkbox"> Public-but-authenticated apps offload login at the ALB/CloudFront (Cognito/OIDC) or use Verified Access.</li>
 <li><input disabled="" type="checkbox"> TLS 1.2+ only, ACM certs, WAF + ALB logging on.</li>
