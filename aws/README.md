@@ -35,6 +35,7 @@ flowchart TB
     subgraph appnet["App subnet: 10.0.1.0/24"]
       app["EC2 workloads<br/>No public IP"]
       lb["Optional internal load balancer"]
+      ubuntu["Secure Ubuntu 24.04<br/>No public IP; Session Manager; CloudWatch agent"]
     end
     subgraph datanet["Endpoint / data subnet: 10.0.2.0/24"]
       endpoints["Interface endpoints: SSM, Secrets Manager, ECR, Logs, STS, KMS<br/>PrivateLink and private DNS"]
@@ -45,8 +46,11 @@ flowchart TB
     app --> endpoints
     app --> gateway
     app --> rds
+    ubuntu --> endpoints
   end
   allow -->|Security group ingress| app
+  allow -->|Security group ingress| ubuntu
+  endpoints -->|Logs| logs["CloudWatch Logs<br/>Ubuntu syslog, VPC flow logs, CloudTrail"]
   allow -.->|Optional| lb
   lb --> app
   endpoints --> services["AWS managed services"]

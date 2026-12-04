@@ -184,21 +184,27 @@ export function render(spec, theme) {
   }
 
   const legend = {
-    allow: ["line", c.allow, "allowed from allowlist"],
+    allow: ["line", c.allow, spec.allowLegend ?? "allowed from allowlist"],
     private: ["line", c.private, spec.privateLegend ?? "private, in-VPC"],
     blocked: ["dash", c.danger, "blocked / no public access"],
     public: ["line", accent, "public ingress (WAF-filtered)"],
     inspect: ["box", c.wafStroke, "WAF / firewall inspection", c.wafFill],
     nodirect: ["box", c.danger, "no direct path to app", c.dangerFill]
   };
-  let lx = 40;
-  const ly = spec.height - 28;
+  const placed = [];
+  let lx = 40, row = 0;
   for (const key of spec.legend) {
+    const step = 40 + textWidth(legend[key][2], 12.5) + 44;
+    if (lx > 40 && lx + step - 44 > spec.width - 40) { lx = 40; row++; }
+    placed.push([key, lx, row]);
+    lx += step;
+  }
+  for (const [key, lx, line] of placed) {
+    const ly = spec.height - 28 - (row - line) * 26;
     const [kind, color, label, fill] = legend[key];
     if (kind === "box") out.push(`<rect x="${lx + 8}" y="${ly - 7}" width="16" height="16" rx="4" fill="${fill}" stroke="${color}" stroke-width="1.5"/>`);
     else out.push(`<path d="M${lx},${ly + 1} L${lx + 28},${ly + 1}" stroke="${color}" stroke-width="2.5"${kind === "dash" ? ' stroke-dasharray="5 5"' : ""} marker-end="url(#arrow-${key === "blocked" ? "blocked" : key})"/>`);
     out.push(text(lx + 40, ly + 5, label, { size: 12.5, color: c.zoneText }));
-    lx += 40 + textWidth(label, 12.5) + 44;
   }
 
   const markers = Object.entries(edgeColor).map(([kind, color]) =>

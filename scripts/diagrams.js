@@ -3,51 +3,104 @@ import { allowlistHeight, nodeHeight } from "./diagram-kit.js";
 
 const knownNetworks = [["HQ", "203.0.113.0/24", "cidr1"], ["VPN", "198.51.100.7/32", "cidr2"], ["Admin", "192.0.2.10/32", "cidr3"]];
 
-function baseline(d) {
-  const sideX = d.side.inZone ? 660 : 680;
-  const top = 204, data = 392, dataHeight = nodeHeight(3, true);
+// The private baseline of each cloud. The public-edge diagrams draw the same
+// parts inside their private network, because the edge is built on top of it.
+const clouds = {
+  aws: {
+    accent: "aws",
+    meta: [["region", "us-east-1", "awsRegion"]],
+    allowlist: "= managed prefix list",
+    network: "VPC · 10.0.0.0/16",
+    appZone: "App subnet · 10.0.1.0/24",
+    dataZone: "Endpoint / data subnet · 10.0.2.0/24",
+    inside: "in-VPC only",
+    ubuntu: { title: "Secure Ubuntu 24.04", lines: ["no public IP · Session Manager", "ufw + hardened SSH / sysctl"], tag: "CloudWatch agent → logs" },
+    logging: { icon: "text-box-search-outline", title: "CloudWatch Logs", lines: ["Ubuntu syslog + auth", "VPC flow logs", "CloudTrail → audit S3"] }
+  },
+  azure: {
+    accent: "azure",
+    meta: [["location", "eastus", "azLocation"]],
+    privateLegend: "private, in-VNet",
+    allowlist: "= Azure IP Group",
+    network: "VNet · 10.0.0.0/16",
+    appZone: "snet-app · 10.0.1.0/24",
+    dataZone: "snet-pe · 10.0.2.0/24",
+    inside: "in-VNet only",
+    ubuntu: { title: "Secure Ubuntu 24.04", lines: ["no public IP · SSH key only", "ufw + hardened SSH / sysctl"], tag: "Azure Monitor Agent → logs" },
+    logging: { icon: "text-box-search-outline", title: "Log Analytics", lines: ["Ubuntu syslog (AMA)", "activity + flow logs", "over Private Link (AMPLS)"] }
+  },
+  gcp: {
+    accent: "gcp",
+    meta: [["project", "perimeter-prod", "gcpProject"], ["region", "us-central1", "gcpRegion"]],
+    allowlist: "= firewall source ranges",
+    network: "VPC net-perimeter · 10.0.0.0/16",
+    appZone: "snet-app · 10.0.1.0/24",
+    dataZone: "Private service access · VPC Service Controls",
+    inside: "in-VPC only",
+    ubuntu: { title: "Secure Ubuntu 24.04", lines: ["no external IP · OS Login", "ufw + hardened SSH / sysctl"], tag: "Ops Agent → Cloud Logging" },
+    logging: { icon: "text-box-search-outline", title: "Cloud Logging", lines: ["bucket perimeter-logs", "Ubuntu (Ops Agent)", "flow, firewall + audit"] }
+  }
+};
+
+function baseline(p, d) {
+  const row1 = 204, row2 = 304, ubuntuHeight = nodeHeight(2, true), data = 502, dataHeight = nodeHeight(3, true);
+  const sideY = row1 + (row2 + ubuntuHeight - row1 - nodeHeight(2)) / 2;
   return {
-    accent: d.accent, width: 1000, height: 616, title: d.title, subtitle: d.subtitle,
-    privateLegend: d.privateLegend, legend: ["allow", "private", "blocked"],
+    accent: p.accent, width: 1000, height: 726, title: d.title, subtitle: d.subtitle,
+    privateLegend: p.privateLegend, legend: ["allow", "private", "blocked"],
     items: [
       { type: "internet", x: 700, y: 22, w: 260, title: "Public Internet", sub: d.internet, to: [830, 112] },
-      { type: "allowlist", x: 40, y: 160, w: 236, heading: "KNOWN NETWORKS", sub: "the one allowlist object", rows: knownNetworks, footer: [d.allowlist] },
-      { type: "boundary", x: 316, y: 112, w: 644, h: 456, label: d.network, meta: d.meta },
-      { type: "zone", x: 346, y: 164, w: d.side.inZone ? 584 : 310, h: 156, label: d.appZone },
-      { type: "node", x: 366, y: top, w: 270, tone: "accent", ...d.app },
-      { type: "node", x: sideX, y: top, w: 250, h: nodeHeight(2), ...d.side },
-      { type: "zone", x: 346, y: 352, w: 584, h: 188, label: d.dataZone },
+      { type: "allowlist", x: 40, y: 180, w: 236, heading: "KNOWN NETWORKS", sub: "the one allowlist object", rows: knownNetworks, footer: [p.allowlist] },
+      { type: "node", x: 40, y: data + 11, w: 236, h: nodeHeight(3), ...p.logging },
+      { type: "boundary", x: 316, y: 112, w: 644, h: 566, label: p.network, meta: p.meta },
+      { type: "zone", x: 346, y: 164, w: d.side.inZone ? 584 : 310, h: 266, label: p.appZone },
+      { type: "node", x: 366, y: row1, w: 270, tone: "accent", ...d.app },
+      { type: "node", x: 366, y: row2, w: 270, h: ubuntuHeight, tone: "accent", icon: "ubuntu", ...p.ubuntu },
+      { type: "node", x: d.side.inZone ? 660 : 680, y: sideY, w: 250, h: nodeHeight(2), ...d.side },
+      { type: "zone", x: 346, y: 462, w: 584, h: 188, label: p.dataZone },
       { type: "node", x: 366, y: data, w: 266, h: dataHeight, tone: "accent", icon: "lan-connect", ...d.endpoints },
       { type: "node", x: 664, y: data, w: 246, h: dataHeight, icon: "cloud-lock", ...d.services },
-      { type: "edge", kind: "allow", points: [[276, 246], [364, 246]], label: "allow only", at: [284, 236] },
-      { type: "edge", kind: "private", points: [[500, top + nodeHeight(2)], [500, 350]], label: d.inside, at: [512, 324] },
-      { type: "edge", kind: "private", points: [[632, data + 62], [662, data + 62]] }
+      { type: "edge", kind: "allow", points: [[276, row1 + 42], [364, row1 + 42]], label: "allow only", at: [284, row1 + 32] },
+      { type: "edge", kind: "allow", points: [[276, row2 + 53], [364, row2 + 53]] },
+      { type: "edge", kind: "private", points: [[500, row2 + ubuntuHeight], [500, 460]], label: p.inside, at: [512, 444] },
+      { type: "edge", kind: "private", points: [[632, data + 62], [662, data + 62]] },
+      { type: "edge", kind: "private", points: [[364, data + 62], [278, data + 62]], label: "logs", at: [283, data + 52] }
     ]
   };
 }
 
-function edge(d) {
-  const row = 518, rowHeight = nodeHeight(3, true);
+function edge(p, d) {
+  const top = 470, row1 = 558, row1Height = nodeHeight(3, true), row2 = 774, row2Height = nodeHeight(3);
   return {
-    accent: d.accent, width: 1000, height: 712, title: d.title, subtitle: d.subtitle,
-    privateLegend: d.privateLegend, legend: ["public", "inspect", "private", "nodirect"],
+    accent: p.accent, width: 1000, height: 1012, title: d.title, subtitle: d.subtitle,
+    privateLegend: p.privateLegend, allowLegend: "admin access from allowlist",
+    legend: ["public", "inspect", "private", "nodirect", "allow"],
     items: [
       { type: "pill", tone: "users", x: 320, y: 92, w: 360, text: "Public users", host: ["https://", "app.example.com", "host"] },
       { type: "node", tone: "tint", x: 150, y: 152, w: 700, h: 70, ...d.cdn },
       { type: "pill", tone: "waf", x: 540, y: 167, w: 294, text: d.waf },
-      { type: "boundary", x: 120, y: 252, w: 760, h: 178, label: d.edgeNetwork, meta: d.meta, metaFrom: 420 },
+      { type: "boundary", x: 120, y: 252, w: 760, h: 178, label: d.edgeNetwork, meta: p.meta, metaFrom: 420 },
       { type: "node", tone: "accent", x: 150, y: 300, w: 340, h: 106, icon: "sitemap", ...d.gateway },
       { type: "node", x: 510, y: 300, w: 340, h: 106, icon: "wall-fire", ...d.firewall },
-      { type: "boundary", tone: "neutral", x: 120, y: 470, w: 760, h: 196, label: d.privateNetwork, badge: d.badge },
-      { type: "node", tone: "accent", x: 140, y: row, w: 260, h: rowHeight, icon: "application-cog", note: "admin: IP allowlist (baseline)", ...d.app },
-      { type: "node", tone: "accent", x: 422, y: row, w: 210, h: rowHeight, icon: "lan-connect", ...d.endpoints },
-      { type: "node", x: 654, y: row, w: 206, h: rowHeight, icon: "cloud-lock", titleSize: 14, ...d.services },
+      { type: "boundary", tone: "neutral", x: 320, y: top, w: 640, h: 450, label: d.privateNetwork, badge: d.badge },
+      { type: "zone", x: 336, y: 518, w: 608, h: 184, label: p.appZone },
+      { type: "node", tone: "accent", x: 352, y: row1, w: 280, h: row1Height, icon: "application-cog", note: "admin: IP allowlist (baseline)", ...d.app },
+      { type: "node", tone: "accent", x: 652, y: row1, w: 276, h: row1Height, icon: "ubuntu", ...p.ubuntu },
+      { type: "zone", x: 336, y: 734, w: 608, h: 162, label: p.dataZone },
+      { type: "node", tone: "accent", x: 352, y: row2, w: 280, h: row2Height, icon: "lan-connect", ...d.endpoints },
+      { type: "node", x: 652, y: row2, w: 276, h: row2Height, icon: "cloud-lock", ...d.services },
+      { type: "allowlist", x: 40, y: 500, w: 236, heading: "KNOWN NETWORKS", sub: "the baseline allowlist", rows: knownNetworks, footer: [p.allowlist] },
+      { type: "node", x: 40, y: row2, w: 236, h: row2Height, ...p.logging },
       { type: "edge", kind: "public", points: [[500, 132], [500, 150]] },
       { type: "edge", kind: "public", points: [[400, 222], [400, 298]], label: d.origin, at: [412, 244] },
-      { type: "edge", kind: "public", points: [[375, 406], [375, 516]], label: d.peering, at: [387, 446] },
-      { type: "edge", kind: "private", points: [[560, 470], [560, 408]], label: "inspected egress", at: [572, 446] },
-      { type: "edge", kind: "private", points: [[400, row + 62], [420, row + 62]] },
-      { type: "edge", kind: "private", points: [[632, row + 62], [652, row + 62]] }
+      // Bends right of the private network's tab instead of crossing it.
+      { type: "edge", kind: "public", points: [[420, 406], [420, 450], [580, 450], [580, row1 - 2]], label: d.peering, at: [594, 444] },
+      { type: "edge", kind: "private", points: [[720, top], [720, 408]], label: "inspected egress", at: [732, 446] },
+      { type: "edge", kind: "private", points: [[492, row1 + row1Height], [492, 732]], label: p.inside, at: [504, 722] },
+      { type: "edge", kind: "private", points: [[790, row1 + row1Height], [790, 732]], label: "agent logs", at: [802, 712] },
+      { type: "edge", kind: "private", points: [[632, row2 + 51], [650, row2 + 51]] },
+      { type: "edge", kind: "allow", points: [[276, row1 + 62], [350, row1 + 62]], label: "admin only", at: [282, row1 + 52] },
+      { type: "edge", kind: "private", points: [[350, row2 + 51], [278, row2 + 51]], label: "logs", at: [292, row2 + 41] }
     ]
   };
 }
@@ -80,27 +133,18 @@ if (150 + allowlistHeight(3, 3) > 452) throw new Error("Shared allowlist overflo
 
 export const diagrams = [
   ["README.md", "architecture", shared],
-  [join("aws", "README.md"), join("aws", "architecture"), baseline({
-    accent: "aws",
-    meta: [["region", "us-east-1", "awsRegion"]],
+  [join("aws", "README.md"), join("aws", "architecture"), baseline(clouds.aws, {
     title: "AWS — Locked-down VPC, access by IP allowlist",
-    subtitle: "No bastion · all assets private in one VPC · services reached over PrivateLink",
+    subtitle: "No bastion · all assets private in one VPC · services reached over PrivateLink · logs stay private",
     internet: "no public IPs · no open ingress",
-    allowlist: "= managed prefix list",
-    network: "VPC · 10.0.0.0/16",
-    appZone: "App subnet · 10.0.1.0/24",
     app: { icon: "server", title: "Workloads (EC2)", lines: ["no public IP", "SSH / RDP / 443 ← allowlist"] },
     side: { inZone: true, icon: "sitemap", title: "Internal LB (optional)", lines: ["allowlist source only", "no 0.0.0.0/0 rules"] },
-    inside: "in-VPC only",
-    dataZone: "Endpoint / data subnet · 10.0.2.0/24",
     endpoints: { title: "VPC endpoints", lines: ["ssm · secretsmanager · sts", "ecr · logs · kms", "Gateway: s3 · dynamodb"], tag: "PrivateLink · private DNS" },
     services: { title: "Managed services", lines: ["RDS (no public access)", "S3 / Secrets Manager", "resolve to 10.0.2.x"] }
   })],
-  [join("aws", "public-edge.md"), join("aws", "public-edge"), edge({
-    accent: "aws",
-    meta: [["region", "us-east-1", "awsRegion"]],
+  [join("aws", "public-edge.md"), join("aws", "public-edge"), edge(clouds.aws, {
     title: "AWS — Public edge in front of the private VPC",
-    subtitle: "CloudFront + WAF → ALB web gateway → private app · Network Firewall inspects egress",
+    subtitle: "CloudFront + WAF → ALB web gateway → private app in the baseline VPC · Network Firewall inspects egress",
     cdn: { icon: "web-check", title: "Amazon CloudFront · CDN + TLS", lines: ["global edge, caching"] },
     waf: "AWS WAF · managed rules + rate limit",
     origin: "origin locked: CloudFront only",
@@ -111,31 +155,21 @@ export const diagrams = [
     privateNetwork: "Private VPC · 10.0.0.0/16",
     badge: "no public IP · gateway-only",
     app: { title: "App · ECS Fargate", lines: ["no public IP", "SG accepts 443 from", "the ALB SG only"] },
-    endpoints: { title: "Endpoints", lines: ["PrivateLink", "private DNS", "no NAT for AWS APIs"] },
+    endpoints: { title: "VPC endpoints", lines: ["PrivateLink + private DNS", "ssm · logs · secretsmanager", "no NAT for AWS APIs"] },
     services: { title: "Managed services", lines: ["RDS (private)", "S3 / Secrets Manager", "private only"] }
   })],
-  [join("azure", "README.md"), join("azure", "architecture"), baseline({
-    accent: "azure",
-    meta: [["location", "eastus", "azLocation"]],
+  [join("azure", "README.md"), join("azure", "architecture"), baseline(clouds.azure, {
     title: "Azure — Locked-down VNet, access by IP allowlist",
-    subtitle: "No bastion · all assets private in one VNet · services reached over Private Link",
+    subtitle: "No bastion · all assets private in one VNet · services reached over Private Link · logs stay private",
     internet: "public network access: Disabled",
-    allowlist: "= Azure IP Group",
-    network: "VNet · 10.0.0.0/16",
-    appZone: "snet-app · 10.0.1.0/24",
     app: { icon: "server", title: "Virtual machines", lines: ["no public IP", "SSH / RDP / 443 ← allowlist (NSG)"] },
     side: { inZone: false, icon: "wall-fire", title: "Azure Firewall (optional)", lines: ["IP Group = source", "single choke point"] },
-    inside: "in-VNet only",
-    privateLegend: "private, in-VNet",
-    dataZone: "snet-pe · 10.0.2.0/24",
-    endpoints: { title: "Private endpoints", lines: ["Storage · SQL · Key Vault", "ACR · Cosmos DB", "Azure Private Link"], tag: "+ Private DNS zones" },
+    endpoints: { title: "Private endpoints", lines: ["Storage · SQL · Key Vault", "ACR · Cosmos DB · Monitor", "Azure Private Link"], tag: "+ Private DNS zones" },
     services: { title: "Managed PaaS", lines: ["public access Disabled", "default action Deny", "resolve to 10.0.2.x"] }
   })],
-  [join("azure", "public-edge.md"), join("azure", "public-edge"), edge({
-    accent: "azure",
-    meta: [["location", "eastus", "azLocation"]],
+  [join("azure", "public-edge.md"), join("azure", "public-edge"), edge(clouds.azure, {
     title: "Azure — Public edge in front of the private VNet",
-    subtitle: "Front Door + WAF → Application Gateway (WAF v2) → private app · Azure Firewall egress",
+    subtitle: "Front Door + WAF → Application Gateway (WAF v2) → private app in the baseline VNet · Azure Firewall egress",
     cdn: { icon: "web-check", title: "Azure Front Door Premium", lines: ["CDN + TLS · global edge · private origin"] },
     waf: "WAF policy · DRS + bot + rate limit",
     origin: "public or Private Link origin",
@@ -144,33 +178,23 @@ export const diagrams = [
     firewall: { title: "Azure Firewall Premium", lines: ["AzureFirewallSubnet 10.1.1.0/26", "FQDN egress rules + IDPS", "inspected egress"] },
     peering: "VNet peering",
     privateNetwork: "Private VNet · 10.0.0.0/16",
-    privateLegend: "private, in-VNet",
     badge: "public access Disabled",
     app: { title: "App Service (private)", lines: ["VNet-integrated", "or Container Apps / AKS", "public access Disabled"] },
-    endpoints: { title: "Endpoints", lines: ["Private Link", "Private DNS zones", "no public PaaS path"] },
-    services: { title: "Managed PaaS", lines: ["Azure SQL (private)", "Storage / Key Vault", "private only"] }
+    endpoints: { title: "Private endpoints", lines: ["Private Link + DNS zones", "SQL · Storage · Key Vault", "Azure Monitor (AMPLS)"] },
+    services: { title: "Managed PaaS", lines: ["Azure SQL (private)", "Storage / Key Vault", "public access Disabled"] }
   })],
-  [join("gcp", "README.md"), join("gcp", "architecture"), baseline({
-    accent: "gcp",
-    meta: [["project", "perimeter-prod", "gcpProject"], ["region", "us-central1", "gcpRegion"]],
+  [join("gcp", "README.md"), join("gcp", "architecture"), baseline(clouds.gcp, {
     title: "GCP — Locked-down VPC, access by IP allowlist",
-    subtitle: "No bastion · no external IPs · Private Google Access + Private Service Connect",
+    subtitle: "No bastion · no external IPs · Private Google Access + Private Service Connect · logs stay private",
     internet: "egress denied · no external IPs",
-    allowlist: "= firewall source ranges",
-    network: "VPC net-perimeter · 10.0.0.0/16",
-    appZone: "snet-app · 10.0.1.0/24",
     app: { icon: "server", title: "Compute VMs", lines: ["no external IP", "22 / 3389 / 443 ← allowlist or IAP"] },
     side: { inZone: true, icon: "google", title: "Private Google Access", lines: ["on for the subnet", "default-deny egress"] },
-    inside: "in-VPC only",
-    dataZone: "Private service access · VPC Service Controls",
     endpoints: { title: "Private Service Connect", lines: ["all-apis endpoint 10.0.0.100", "restricted VIP 199.36.153.4/30", "Private Service Access"], tag: "+ Cloud DNS private zone" },
     services: { title: "Google services", lines: ["Storage / Secret Manager", "Cloud SQL (private IP)", "guarded by VPC-SC"] }
   })],
-  [join("gcp", "public-edge.md"), join("gcp", "public-edge"), edge({
-    accent: "gcp",
-    meta: [["project", "perimeter-prod", "gcpProject"], ["region", "us-central1", "gcpRegion"]],
+  [join("gcp", "public-edge.md"), join("gcp", "public-edge"), edge(clouds.gcp, {
     title: "GCP — Public edge in front of the private backend",
-    subtitle: "External Application LB + Cloud Armor + Cloud CDN → private Cloud Run · Cloud NGFW egress",
+    subtitle: "External Application LB + Cloud Armor + Cloud CDN → private Cloud Run in the baseline VPC · Cloud NGFW egress",
     cdn: { icon: "web-check", title: "Global external Application LB", lines: ["Cloud CDN + TLS · anycast · managed certs"] },
     waf: "Cloud Armor · OWASP + rate + DDoS",
     origin: "serverless NEG → backend",
@@ -180,8 +204,8 @@ export const diagrams = [
     peering: "serverless NEG",
     privateNetwork: "Private VPC · 10.0.0.0/16",
     badge: "LB-only ingress · no public IP",
-    app: { title: "Cloud Run service", lines: ["ingress: internal +", "cloud load balancing", "no public run.app access"] },
-    endpoints: { title: "Private access", lines: ["Service Access peering", "private IP", "Cloud DNS"] },
+    app: { title: "Cloud Run service", lines: ["internal + LB ingress only", "Direct VPC egress → snet-app", "no public run.app access"] },
+    endpoints: { title: "Private access", lines: ["Private Service Connect", "Service Access peering", "Cloud DNS private zone"] },
     services: { title: "Google services", lines: ["Cloud SQL (private)", "Secret Manager", "VPC-SC guarded"] }
   })]
 ];

@@ -37,6 +37,7 @@ flowchart TB
     subgraph appnet["snet-app: 10.0.1.0/24"]
       app["Compute VMs<br/>No external IP"]
       pga["Private Google Access"]
+      ubuntu["Secure Ubuntu 24.04<br/>No external IP; OS Login; Ops Agent"]
     end
     psc["Private Service Connect<br/>Google APIs"]
     psa["Private Service Access<br/>Private peering"]
@@ -44,8 +45,11 @@ flowchart TB
     app --> psc
     app --> psa
     app -.-> pga
+    ubuntu --> psc
   end
   allow -->|Firewall ingress| app
+  allow -->|Firewall ingress| ubuntu
+  psc -->|Logs| logs["Cloud Logging<br/>Bucket perimeter-logs: Ubuntu, flow, firewall, audit"]
   psc --> apis["Google APIs<br/>VPC Service Controls"]
   psa --> sql["Cloud SQL<br/>Private IP"]
 ```

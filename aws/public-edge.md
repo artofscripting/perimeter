@@ -33,17 +33,26 @@ flowchart TB
     nat["NAT gateway"]
     firewall --> nat
   end
-  subgraph private["Private app VPC: 10.0.0.0/16"]
-    app["ECS Fargate / EC2<br/>No public IP; ALB security group only"]
-    endpoints["Private endpoints and DNS"]
+  subgraph private["Private baseline VPC: 10.0.0.0/16"]
+    subgraph appnet["App subnet: 10.0.1.0/24"]
+      app["ECS Fargate / EC2<br/>No public IP; ALB security group only"]
+      ubuntu["Secure Ubuntu 24.04<br/>Session Manager; CloudWatch agent"]
+    end
+    subgraph datanet["Endpoint / data subnet: 10.0.2.0/24"]
+      endpoints["VPC endpoints<br/>PrivateLink and private DNS"]
+      services["RDS, S3, Secrets Manager<br/>Private only"]
+    end
     app --> endpoints
+    ubuntu -->|Agent logs| endpoints
+    endpoints --> services
   end
   cdn -->|CloudFront origin restrictions| alb
   alb -->|VPC peering| app
   app -->|Egress| firewall
   nat --> internet["Internet"]
-  endpoints --> services["RDS, S3, Secrets Manager"]
-  admin["Known IP allowlist"] -->|Admin access| app
+  known["Known networks: HQ, VPN, admins"] --> admin["Managed prefix list<br/>Baseline allowlist"]
+  admin -->|Admin access| app
+  endpoints -->|Logs| logs["CloudWatch Logs<br/>Ubuntu syslog, VPC flow logs, CloudTrail"]
 ```
 
 <details>

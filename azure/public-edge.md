@@ -31,18 +31,27 @@ flowchart TB
     gateway["Application Gateway v2<br/>Regional WAF"]
     firewall["Azure Firewall Premium<br/>FQDN egress rules and IDPS"]
   end
-  subgraph private["Private app VNet: 10.0.0.0/16"]
-    app["App Service / Container Apps / AKS<br/>Public access disabled"]
-    endpoints["Private Endpoints and DNS"]
+  subgraph private["Private baseline VNet: 10.0.0.0/16"]
+    subgraph appnet["snet-app: 10.0.1.0/24"]
+      app["App Service / Container Apps / AKS<br/>Public access disabled"]
+      ubuntu["Secure Ubuntu 24.04<br/>SSH key only; Azure Monitor Agent"]
+    end
+    subgraph penet["snet-pe: 10.0.2.0/24"]
+      endpoints["Private Endpoints and DNS<br/>Including Azure Monitor (AMPLS)"]
+      services["SQL, Storage, Key Vault<br/>Public access disabled"]
+    end
     app --> endpoints
+    ubuntu -->|Agent logs| endpoints
+    endpoints --> services
   end
   front -->|Public origin alternative| gateway
   gateway -->|VNet peering / Private Link| app
   front -->|Private Link origin alternative| app
   app -->|Egress| firewall
   firewall --> internet["Internet"]
-  endpoints --> services["SQL, Storage, Key Vault"]
-  admin["Known IP allowlist"] -->|Admin access| app
+  known["Known networks: HQ, VPN, admins"] --> admin["Azure IP Group<br/>Baseline allowlist"]
+  admin -->|Admin access| app
+  endpoints -->|Logs| logs["Log Analytics<br/>Ubuntu syslog, activity and flow logs"]
 ```
 
 <details>

@@ -28,18 +28,30 @@ private backend:
 ```mermaid
 flowchart TB
   users["Public users"] -->|HTTPS| lb["Global external Application Load Balancer<br/>Cloud CDN, TLS and Cloud Armor WAF"]
-  lb -->|Serverless NEG| app["Cloud Run<br/>Internal and load-balancer ingress<br/>Optional Identity-Aware Proxy"]
-  subgraph vpc["VPC networking"]
+  subgraph edgevpc["Edge / host VPC: 10.1.0.0/16"]
     firewall["Cloud NGFW<br/>Optional Cloud IDS"]
     nat["Cloud NAT"]
-    psa["Private Service Access"]
     firewall --> nat
   end
+  subgraph vpc["Private baseline VPC: 10.0.0.0/16"]
+    subgraph appnet["snet-app: 10.0.1.0/24"]
+      app["Cloud Run<br/>Internal and load-balancer ingress<br/>Direct VPC egress; optional Identity-Aware Proxy"]
+      ubuntu["Secure Ubuntu 24.04<br/>OS Login; Ops Agent"]
+    end
+    subgraph private["Private service access and VPC Service Controls"]
+      psa["Private Service Connect<br/>Private Service Access"]
+      sql["Cloud SQL, Secret Manager<br/>Private only"]
+    end
+    app --> psa
+    ubuntu -->|Agent logs| psa
+    psa --> sql
+  end
+  lb -->|Serverless NEG| app
   app -->|VPC egress| firewall
   nat --> internet["Internet"]
-  app --> psa
-  psa --> sql["Cloud SQL<br/>Private IP"]
-  admin["Known IP allowlist"] -.->|Baseline administration| vpc
+  known["Known networks: HQ, VPN, admins"] --> admin["Firewall source ranges<br/>Baseline allowlist"]
+  admin -->|Admin access| app
+  psa -->|Logs| logs["Cloud Logging<br/>Bucket perimeter-logs: Ubuntu, flow, firewall, audit"]
 ```
 
 <details>

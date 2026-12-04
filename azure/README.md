@@ -40,6 +40,7 @@ flowchart TB
   subgraph vnet["VNet: 10.0.0.0/16"]
     subgraph appnet["snet-app: 10.0.1.0/24"]
       app["Virtual machines<br/>No public IP"]
+      ubuntu["Secure Ubuntu 24.04<br/>No public IP; Azure Monitor Agent"]
     end
     subgraph penet["snet-pe: 10.0.2.0/24"]
       endpoints["Private Endpoints<br/>Azure Private Link"]
@@ -47,8 +48,11 @@ flowchart TB
     dns["Private DNS Zones"]
     firewall["Optional Azure Firewall"]
     app --> endpoints
+    ubuntu --> endpoints
   end
   allow -->|NSG ingress| app
+  allow -->|NSG ingress| ubuntu
+  endpoints -->|Logs over AMPLS| logs["Log Analytics<br/>Ubuntu syslog, activity and flow logs"]
   allow -.->|Optional firewall rules| firewall
   endpoints --> services["Storage, SQL, Key Vault, ACR<br/>Public network access disabled"]
 ```

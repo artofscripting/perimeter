@@ -23,16 +23,16 @@
   var ACCENTS = { aws: "#ff9900", azure: "#0078d4", gcp: "#1a73e8" };
   var DIAGRAMS = {
     aws: {
-      base: "AWS private VPC with a managed prefix list, private endpoints and RDS",
-      edge: "AWS public edge with CloudFront, WAF, an ALB, a private app and inspected egress"
+      base: "AWS private VPC with a managed prefix list, a secure Ubuntu VM, private endpoints, RDS and CloudWatch Logs",
+      edge: "AWS public edge with CloudFront, WAF, an ALB and inspected egress in front of the private baseline VPC: app, secure Ubuntu VM, endpoints, allowlist and CloudWatch Logs"
     },
     azure: {
-      base: "Azure private VNet with an IP Group, Private Endpoints and private DNS",
-      edge: "Azure public edge with Front Door, WAF, Application Gateway, a private app and Azure Firewall"
+      base: "Azure private VNet with an IP Group, a secure Ubuntu VM, Private Endpoints, private DNS and Log Analytics",
+      edge: "Azure public edge with Front Door, WAF, Application Gateway and Azure Firewall in front of the private baseline VNet: app, secure Ubuntu VM, Private Endpoints, allowlist and Log Analytics"
     },
     gcp: {
-      base: "GCP private VPC with a firewall allowlist, Private Service Connect and private Cloud SQL",
-      edge: "GCP public edge with Cloud Armor, a load balancer, Cloud Run, private Cloud SQL and inspected egress"
+      base: "GCP private VPC with a firewall allowlist, a secure Ubuntu VM, Private Service Connect, private Cloud SQL and Cloud Logging",
+      edge: "GCP public edge with Cloud Armor, a load balancer and inspected egress in front of the private baseline VPC: Cloud Run, secure Ubuntu VM, private access, allowlist and Cloud Logging"
     }
   };
   var REPO = "https://github.com/artofscripting/perimeter";
