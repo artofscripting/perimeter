@@ -797,6 +797,47 @@
     });
   }
 
+  /* ---- light / dark ----
+     With no choice saved the page follows the system. The header switch flips
+     to the other theme and remembers it; flipping back to what the system
+     wants forgets the choice again, so the page goes back to following it. */
+  var THEME_KEY = "perimeter.theme";
+  var systemDark = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : { matches: false };
+  function themeNow() {
+    return document.documentElement.getAttribute("data-theme") || (systemDark.matches ? "dark" : "light");
+  }
+  function syncTheme() {
+    var forced = document.documentElement.getAttribute("data-theme");
+    var light = document.getElementById("hljs-light"), dark = document.getElementById("hljs-dark");
+    // the two code-highlighting stylesheets are switched by their media attribute
+    if (light) light.media = forced ? (forced === "light" ? "all" : "not all") : "(prefers-color-scheme: light)";
+    if (dark) dark.media = forced ? (forced === "dark" ? "all" : "not all") : "(prefers-color-scheme: dark)";
+    var btn = document.getElementById("theme-toggle"), now = themeNow();
+    if (btn) {
+      var label = "Switch to " + (now === "dark" ? "light" : "dark") + " theme";
+      btn.setAttribute("data-mode", now);
+      btn.setAttribute("aria-label", label);
+      btn.title = label;
+    }
+  }
+  function setTheme(theme) {
+    var system = systemDark.matches ? "dark" : "light";
+    if (theme === system) {
+      document.documentElement.removeAttribute("data-theme");
+      try { localStorage.removeItem(THEME_KEY); } catch (e) {}
+    } else {
+      document.documentElement.setAttribute("data-theme", theme);
+      try { localStorage.setItem(THEME_KEY, theme); } catch (e) {}
+    }
+    syncTheme();
+  }
+  function initTheme() {
+    var btn = document.getElementById("theme-toggle");
+    if (btn) btn.addEventListener("click", function () { setTheme(themeNow() === "dark" ? "light" : "dark"); });
+    if (systemDark.addEventListener) systemDark.addEventListener("change", syncTheme);
+    syncTheme();
+  }
+
   /* ---- sections ---- */
   /* Scroll to a section of the guide on screen. Images above it shift it as
      they load, so wait for those (briefly) before moving. */
@@ -906,6 +947,7 @@
   function init() {
     configureMarked();
     registerHcl();
+    initTheme();
     initValues();
     initSearch();
     tabs.forEach(function (t) {

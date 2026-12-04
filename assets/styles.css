@@ -23,8 +23,11 @@
   --mono: "SFMono-Regular", ui-monospace, "Cascadia Code", "Consolas", "Liberation Mono", Menlo, monospace;
 }
 
+/* Dark theme. It applies when the system asks for it (unless the reader chose
+   light with the header switch) or when the reader chose dark. The switch sets
+   data-theme on <html>; no attribute means "follow the system". */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #0d1117;
     --surface: #131a24;
     --surface-2: #1b2430;
@@ -37,6 +40,20 @@
     --shadow: 0 1px 2px rgba(0,0,0,.4), 0 10px 30px rgba(0,0,0,.35);
   }
 }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0d1117;
+  --surface: #131a24;
+  --surface-2: #1b2430;
+  --border: #273040;
+  --text: #e6edf3;
+  --muted: #9aa7b8;
+  --heading: #f3f6fb;
+  --accent: #5b9bff;
+  --accent-soft: #16233b;
+  --shadow: 0 1px 2px rgba(0,0,0,.4), 0 10px 30px rgba(0,0,0,.35);
+}
+:root[data-theme="light"] { color-scheme: light; }
 
 * { box-sizing: border-box; }
 
@@ -86,11 +103,22 @@ a:hover { text-decoration: underline; }
 .search-btn:hover { color: var(--text); border-color: var(--accent); }
 .search-btn kbd { font-family: var(--mono); font-size: .72rem; line-height: 1.5; padding: 0 6px; border: 1px solid var(--border); border-radius: 5px; background: var(--bg); }
 .search-btn[hidden] { display: none; }
+.theme-btn {
+  display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; cursor: pointer;
+  color: var(--muted); background: var(--surface); border: 1px solid var(--border); border-radius: 50%;
+}
+.theme-btn:hover { color: var(--text); border-color: var(--accent); }
+/* the icon shows what a click switches to: a moon while light, a sun while dark */
+.theme-btn .sun, .theme-btn[data-mode="dark"] .moon { display: none; }
+.theme-btn[data-mode="dark"] .sun { display: block; }
 @media (max-width: 680px) {
   .site-nav .hide-sm, .site-nav .gh { display: none; }   /* the repository link moves to the footer */
-  .site-nav { gap: 14px; }
+  .site-nav { gap: 10px; }
   .search-btn { padding: 8px; }
   .search-btn span, .search-btn kbd { display: none; }
+}
+@media (max-width: 370px) {
+  .site-nav a { display: none; }                          /* the provider tabs in the guide do the same job */
 }
 
 /* search dialog */
