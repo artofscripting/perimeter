@@ -40,6 +40,11 @@ each cloud. Deep-link a guide with `#aws`, `#azure`, `#gcp` (baseline) or
 address too: use the `#` that appears beside a heading, for example
 `#aws/edge/teardown`.
 
+The page is locked down the way the guides ask you to lock down everything
+else. The two third-party scripts it loads are version-pinned and checked
+against an integrity hash, and a content security policy refuses inline script,
+other origins and any outbound request.
+
 > Opening `index.html` straight from disk shows a notice instead of the guides —
 > browsers block the Markdown fetch over `file://`. Preview locally with
 > `python -m http.server` (then open `http://localhost:8000`), or just rely on
