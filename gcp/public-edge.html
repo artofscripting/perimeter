@@ -122,14 +122,32 @@ gcloud config set project $PROJECT
 <p>Cloud Run is the recommended compute for a public app: managed, scales to zero,
 no node to patch. Restrict its ingress so <strong>only the load balancer</strong> can reach it.</p>
 <pre><code class="language-bash">gcloud run deploy perimeter-app --image &lt;REGION-docker.pkg.dev/...&gt; --region $REGION \
-  --no-allow-unauthenticated \
   --ingress internal-and-cloud-load-balancing \
-  --vpc-egress all-traffic --network net-perimeter --subnet snet-app
+  --no-invoker-iam-check \
+  --vpc-egress all-traffic --network net-perimeter --subnet snet-app \
+  --network-tags perimeter
 </code></pre>
 <p><code>--ingress internal-and-cloud-load-balancing</code> means public clients cannot hit the
 <code>run.app</code> URL directly; they must come through the load balancer. <code>--vpc-egress</code>
-routes the app&#39;s outbound through your VPC (so Cloud NGFW/NAT applies), and it
-reaches <strong>Cloud SQL</strong> over the baseline&#39;s private IP.</p>
+routes the app&#39;s outbound through your VPC (so the firewall rules and Cloud NAT
+apply), and it reaches <strong>Cloud SQL</strong> over the baseline&#39;s private IP. The
+<code>perimeter</code> network tag puts the service under the baseline&#39;s firewall rules,
+including the one that allows egress to Google APIs.</p>
+<p>Two different settings decide who may call the service, and they are easy to
+confuse:</p>
+<ul>
+<li><strong>Ingress</strong> (above) decides which <em>network path</em> is accepted: only the load
+balancer and the VPC.</li>
+<li><strong>The invoker IAM check</strong> decides whether each request must carry a Google
+identity. The load balancer does not sign in your visitors, so a public app
+with the check left on answers every one of them with <code>403</code>.
+<code>--no-invoker-iam-check</code> turns the check off; the ingress setting still keeps
+the service off the open internet. If your organization enforces the
+<code>run.managed.requireInvokerIam</code> policy, this flag is refused: put
+<strong>Identity-Aware Proxy</strong> in front instead (see
+<a href="#public-apps-that-need-authentication">authentication</a>), which keeps the
+check on.</li>
+</ul>
 <hr>
 <h2 id="2-the-web-gateway-global-external-application-lb-cloud-cdn">2. The web gateway (global external Application LB) + Cloud CDN</h2>
 <pre><code class="language-bash"># Serverless NEG pointing at the Cloud Run service
@@ -147,9 +165,34 @@ gcloud compute url-maps create um-app --default-service bes-app
 gcloud compute target-https-proxies create hp-app --url-map um-app --ssl-certificates cert-app
 gcloud compute addresses create ip-app --global
 gcloud compute forwarding-rules create fr-app --global \
+  --load-balancing-scheme EXTERNAL_MANAGED \
   --target-https-proxy hp-app --ports 443 --address ip-app
 </code></pre>
-<p>Point your DNS <code>app.example.com</code> at the reserved global IP (<code>gcloud compute addresses describe ip-app --global</code>).</p>
+<p>Point your DNS <code>app.example.com</code> at the reserved global IP (<code>gcloud compute addresses describe ip-app --global</code>). The Google-managed certificate is issued
+only after that record resolves, which can take up to an hour;
+<code>gcloud compute ssl-certificates describe cert-app --global</code> shows <code>ACTIVE</code>
+when it is ready.</p>
+<p>Then refuse old TLS versions, and send plain HTTP to HTTPS instead of leaving
+port 80 closed:</p>
+<pre><code class="language-bash"># TLS 1.2 or later, modern ciphers only
+gcloud compute ssl-policies create tls-app --profile MODERN --min-tls-version 1.2 --global
+gcloud compute target-https-proxies update hp-app --ssl-policy tls-app --global
+
+# Port 80 answers every request with a redirect to HTTPS
+cat &gt; um-redirect.yaml &lt;&lt;EOF
+kind: compute#urlMap
+name: um-app-redirect
+defaultUrlRedirect:
+  redirectResponseCode: MOVED_PERMANENTLY_DEFAULT
+  httpsRedirect: True
+EOF
+gcloud compute url-maps import um-app-redirect --source um-redirect.yaml --global
+rm um-redirect.yaml
+gcloud compute target-http-proxies create hp-app-redirect --url-map um-app-redirect --global
+gcloud compute forwarding-rules create fr-app-redirect --global \
+  --load-balancing-scheme EXTERNAL_MANAGED \
+  --target-http-proxy hp-app-redirect --ports 80 --address ip-app
+</code></pre>
 <hr>
 <h2 id="3-the-waf-cloud-armor">3. The WAF (Cloud Armor)</h2>
 <p>A security policy with the preconfigured OWASP rule set, a rate-limit rule, and
@@ -181,16 +224,53 @@ custom rules in <strong>preview</strong> (<code>--preview</code>), review the lo
 Google restricted VIP. For a public app that must reach specific external APIs,
 add FQDN/named egress allows in a <strong>Cloud NGFW firewall policy</strong>, and optionally
 mirror traffic to <strong>Cloud IDS</strong> for intrusion detection.</p>
-<pre><code class="language-bash"># Example: allow egress to an approved FQDN set, deny the rest (already default-denied)
+<p>Two details decide whether the new rule ever takes effect:</p>
+<ul>
+<li><strong>Order.</strong> By default a network evaluates its VPC firewall rules <em>before</em> a
+global network firewall policy, and the baseline&#39;s <code>deny-all-egress</code> rule
+would answer first. Switch the network to evaluate the policy first. Traffic
+the policy does not mention still falls through to the baseline&#39;s rules, so
+everything else stays denied.</li>
+<li><strong>Scope.</strong> Firewall policy rules cannot be aimed at Cloud Run with tags, so
+the rule is limited by source range to the subnet Cloud Run sends from.</li>
+</ul>
+<pre><code class="language-bash"># Allow egress to an approved FQDN set from the app subnet; the rest stays denied
 gcloud compute network-firewall-policies create fp-edge --global
 gcloud compute network-firewall-policies rules create 1000 --firewall-policy fp-edge \
   --global-firewall-policy \
   --action allow --direction EGRESS --layer4-configs tcp:443 \
-  --dest-fqdns api.stripe.com --enable-logging
+  --src-ip-ranges 10.0.1.0/24 --dest-fqdns api.stripe.com --enable-logging
 gcloud compute network-firewall-policies associations create --name fp-edge-net \
   --firewall-policy fp-edge --network net-perimeter --global-firewall-policy
+gcloud compute networks update net-perimeter \
+  --network-firewall-policy-enforcement-order BEFORE_CLASSIC_FIREWALL
 </code></pre>
-<p>Keep <strong>Cloud NAT</strong> for any non-Google egress so backends never get public IPs.</p>
+<p>FQDN rules need the <strong>Cloud NGFW Standard</strong> tier, which bills by the traffic
+it evaluates. Google&#39;s documentation does not say whether FQDN rules match
+Cloud Run&#39;s direct VPC egress, so prove it with the egress test in
+<a href="#verify-the-edge">Verify the edge</a> before you rely on it. If it does not match
+in your project, allow the API&#39;s published address ranges with
+<code>--dest-ip-ranges</code> instead.</p>
+<p>The approved destinations are on the internet, and nothing in the baseline has
+a public IP, so they are reached through <strong>Cloud NAT</strong>. The baseline does not
+create one. Add it for the app subnet only:</p>
+<pre><code class="language-bash">gcloud compute routers create cr-edge --network net-perimeter --region $REGION
+gcloud compute routers nats create nat-edge --router cr-edge --region $REGION \
+  --auto-allocate-nat-external-ips --nat-custom-subnet-ip-ranges snet-app \
+  --enable-logging --log-filter ALL
+</code></pre>
+<blockquote>
+<p>The diagram draws the firewall and NAT in an &quot;edge / host VPC&quot;. That is where
+they live when the network is a <strong>Shared VPC</strong> run from a host project. In a
+single project, as built here, the policy and the NAT attach to
+<code>net-perimeter</code> itself and there is no second network to create: Google&#39;s
+load balancer is the edge.</p>
+</blockquote>
+<blockquote>
+<p>Simpler alternative if the app only calls Google APIs and your own private
+services: skip this section. The baseline&#39;s rules already allow exactly
+that, with no NAT and no chargeable firewall tier.</p>
+</blockquote>
 <hr>
 <h2 id="recommended-pattern-for-hosting-a-public-app">Recommended pattern for hosting a public app</h2>
 <p>The cleanest, lowest-ops GCP stack:</p>
@@ -222,6 +302,13 @@ reaches the backend — no app code, no VPN. Users sign in with Google/Workspace
 <pre><code class="language-bash">gcloud iap web enable --resource-type=backend-services --service=bes-app
 gcloud iap web add-iam-policy-binding --resource-type=backend-services --service=bes-app \
   --member=&quot;user:alice@example.com&quot; --role=&quot;roles/iap.httpsResourceAccessor&quot;
+
+# With IAP in front, turn Cloud Run&#39;s own check back on and let only IAP call it
+PROJECT_NUMBER=$(gcloud projects describe $PROJECT --format=&#39;value(projectNumber)&#39;)
+gcloud run services update perimeter-app --region $REGION --invoker-iam-check
+gcloud run services add-iam-policy-binding perimeter-app --region $REGION \
+  --member=&quot;serviceAccount:service-$PROJECT_NUMBER@gcp-sa-iap.iam.gserviceaccount.com&quot; \
+  --role=&quot;roles/run.invoker&quot;
 </code></pre>
 <p>IAP is the canonical GCP answer for internal/employee apps that must be reachable
 from anywhere while staying fully authenticated.</p>
@@ -276,8 +363,8 @@ network logging, not the public-edge services. Enable load-balancer logging
 explicitly; <strong>Cloud Armor decision logs are part of those request logs</strong>:</p>
 <pre><code class="language-bash">gcloud compute backend-services update bes-app --global \
   --enable-logging --logging-sample-rate=1.0
-# Only when you created a Cloud NAT configuration:
-gcloud compute routers nats update &lt;nat-config-name&gt; --router=&lt;router-name&gt; \
+# Only if you built the Cloud NAT gateway in §4 by hand without logging:
+gcloud compute routers nats update nat-edge --router=cr-edge \
   --region=&quot;$REGION&quot; --enable-logging --log-filter=ALL
 # Enable logging on each relevant network-firewall-policy allow/deny rule.
 gcloud compute network-firewall-policies rules update 1000 \
@@ -335,7 +422,18 @@ curl -sI https://app.example.com | head -1                 # 200 (or 302 to IAP 
 curl -sI https://perimeter-app-xxxx.a.run.app | head -1    # 403 / 404 (LB-only ingress)
 # 3. Cloud Armor blocks an attack pattern:
 curl -s &quot;https://app.example.com/?q=&#39; OR 1=1--&quot; -o /dev/null -w &#39;%{http_code}\n&#39;   # 403
-# 4. Backend/Cloud SQL have no public IP (baseline §7 checks still hold).
+# 4. Plain HTTP is redirected, and TLS 1.1 is refused:
+curl -sI http://app.example.com | head -1                  # 301
+curl -sI --tls-max 1.1 https://app.example.com | head -1   # handshake failure, no response
+# 5. The rate limit trips: more than 100 requests in a minute from one address
+for i in $(seq 1 120); do curl -s -o /dev/null https://app.example.com/; done
+curl -s -o /dev/null -w &#39;%{http_code}\n&#39; https://app.example.com/        # 429
+# 6. Egress: have the app call an approved host and an unapproved one (for
+#    example from a diagnostic endpoint). The first answers; the second times
+#    out. Cloud NAT&#39;s log shows connections to the approved destination only:
+gcloud logging read &#39;log_id(&quot;compute.googleapis.com/nat_flows&quot;)&#39; --freshness=15m --limit=10 \
+  --format=&#39;table(jsonPayload.connection.dest_ip,jsonPayload.connection.dest_port,jsonPayload.allocation_status)&#39;
+# 7. Backend/Cloud SQL have no public IP (baseline §7 checks still hold).
 </code></pre>
 <hr>
 <h2 id="teardown">Teardown</h2>
@@ -345,10 +443,12 @@ once nothing refers to it. This leaves the private baseline untouched.</p>
 (<code>gcloud logging sinks delete perimeter-edge-logs</code>); retained records stay in
 the baseline bucket. Keep that bucket and baseline audit settings, and export
 any evidence you must preserve before destroying them.</p>
-<pre><code class="language-bash"># Front end first: forwarding rule -&gt; HTTPS proxy -&gt; URL map -&gt; backend service -&gt; NEG
-gcloud compute forwarding-rules delete fr-app --global -q
+<pre><code class="language-bash"># Front end first: forwarding rules -&gt; proxies -&gt; URL maps -&gt; backend service -&gt; NEG
+gcloud compute forwarding-rules delete fr-app fr-app-redirect --global -q
 gcloud compute target-https-proxies delete hp-app --global -q
-gcloud compute url-maps delete um-app --global -q
+gcloud compute target-http-proxies delete hp-app-redirect --global -q
+gcloud compute url-maps delete um-app um-app-redirect --global -q
+gcloud compute ssl-policies delete tls-app --global -q
 gcloud compute backend-services delete bes-app --global -q
 gcloud compute network-endpoint-groups delete neg-app --region $REGION -q
 gcloud compute ssl-certificates delete cert-app --global -q
@@ -357,10 +457,17 @@ gcloud compute addresses delete ip-app --global -q
 # The WAF policy (deletable once no backend service uses it)
 gcloud compute security-policies delete armor-app -q
 
-# Egress firewall policy: remove its association with the network, then the policy
+# Egress firewall policy: remove its association with the network, then the policy,
+# and put the network back to evaluating its own rules first
 gcloud compute network-firewall-policies associations delete --name fp-edge-net \
   --firewall-policy fp-edge --global-firewall-policy
 gcloud compute network-firewall-policies delete fp-edge --global -q
+gcloud compute networks update net-perimeter \
+  --network-firewall-policy-enforcement-order AFTER_CLASSIC_FIREWALL
+
+# Cloud NAT and its router (the NAT&#39;s address is released with it)
+gcloud compute routers nats delete nat-edge --router cr-edge --region $REGION -q
+gcloud compute routers delete cr-edge --region $REGION -q
 
 # The backend itself
 gcloud run services delete perimeter-app --region $REGION -q
@@ -373,9 +480,11 @@ address.</p>
 <h3 id="a-private-backend">A. Private backend</h3>
 <ol>
 <li><strong>Cloud Run ▸ Deploy container</strong> → your image, Region. <strong>Authentication</strong> =
-<em>Require authentication</em> (not &quot;allow unauthenticated&quot;). <strong>Networking</strong> →
-Ingress <strong>Internal and Cloud Load Balancing</strong>; connect to VPC <code>net-perimeter</code>
-/ <code>snet-app</code>, egress <strong>All traffic</strong>. Deploy.</li>
+<em>Allow public access</em> for a public app (the ingress setting below still
+keeps it off the internet), or <em>Require authentication</em> if
+Identity-Aware Proxy will sit in front. <strong>Networking</strong> → Ingress
+<strong>Internal and Cloud Load Balancing</strong>; connect to VPC <code>net-perimeter</code> /
+<code>snet-app</code>, network tag <code>perimeter</code>, egress <strong>All traffic</strong>. Deploy.</li>
 </ol>
 <h3 id="b-web-gateway-external-application-lb-cdn">B. Web gateway (external Application LB) + CDN</h3>
 <ol start="2">
@@ -387,6 +496,8 @@ Load Balancer (HTTP/S)</strong>, <strong>Public facing (external)</strong>, <str
 endpoint group</strong> → point the NEG at the Cloud Run service; tick <strong>Enable
 Cloud CDN</strong>.
 Create, then set DNS <code>app.example.com</code> → the reserved IP.</li>
+<li>In the frontend, tick <strong>Enable HTTP to HTTPS redirect</strong>, and under
+<strong>SSL policy</strong> create one with profile <strong>Modern</strong> and minimum TLS <strong>1.2</strong>.</li>
 </ul>
 </li>
 </ol>
@@ -400,32 +511,42 @@ attach it to the <code>bes-app</code> backend service.</li>
 <h3 id="d-firewall-egress">D. Firewall / egress</h3>
 <ol start="4">
 <li><strong>VPC network ▸ Firewall policies</strong> → create a policy with an <strong>egress allow</strong>
-to approved FQDNs/ports and associate it with <code>net-perimeter</code>. Keep <strong>Cloud
-NAT</strong> for non-Google egress. (Optional: <strong>Network Security ▸ Cloud IDS</strong> to
+from source <code>10.0.1.0/24</code> to approved FQDNs on port 443, logging on, and
+associate it with <code>net-perimeter</code>. Then <strong>VPC network ▸ net-perimeter ▸
+Edit</strong> → <strong>Network firewall policy enforcement order</strong> = <strong>Before classic
+firewall rules</strong>.</li>
+<li><strong>Network services ▸ Cloud NAT ▸ Get started</strong> → gateway <code>nat-edge</code>, network
+<code>net-perimeter</code>, a new Cloud Router <code>cr-edge</code>, source <strong>Custom</strong> = subnet
+<code>snet-app</code>, logging on. (Optional: <strong>Network Security ▸ Cloud IDS</strong> to
 mirror and inspect.)</li>
 </ol>
 <h3 id="e-authentication-iap">E. Authentication (IAP)</h3>
-<ol start="5">
+<ol start="6">
 <li><strong>Security ▸ Identity-Aware Proxy</strong> → toggle <strong>IAP on</strong> for the <code>bes-app</code>
 backend service (configure the OAuth consent screen if prompted). Then <strong>Add
-principal</strong> → the users/groups allowed, role <strong>IAP-secured Web App User</strong>.</li>
+principal</strong> → the users/groups allowed, role <strong>IAP-secured Web App User</strong>.
+On the Cloud Run service, set <strong>Authentication</strong> to <em>Require
+authentication</em> and grant the IAP service agent the <strong>Cloud Run Invoker</strong>
+role.</li>
 </ol>
 <h3 id="f-verify">F. Verify</h3>
-<ol start="6">
-<li>Browse <code>https://app.example.com</code> (app or IAP login); hit the raw <code>run.app</code> URL
-(<strong>blocked</strong>); send a SQLi-looking query (<strong>403</strong> from Cloud Armor); confirm
-Cloud Run shows ingress <strong>Internal and Cloud Load Balancing</strong> and Cloud SQL has
-<strong>no public IP</strong>.</li>
+<ol start="7">
+<li>Browse <code>https://app.example.com</code> (app or IAP login) and <code>http://</code> (redirected
+to HTTPS); hit the raw <code>run.app</code> URL (<strong>blocked</strong>); send a SQLi-looking query
+(<strong>403</strong> from Cloud Armor); confirm Cloud Run shows ingress <strong>Internal and
+Cloud Load Balancing</strong> and Cloud SQL has <strong>no public IP</strong>.</li>
 </ol>
 <h3 id="g-teardown">G. Teardown</h3>
-<ol start="7">
+<ol start="8">
 <li><strong>Network services ▸ Load balancing</strong> → select the load balancer → <strong>Delete</strong>,
 ticking the backend service <code>bes-app</code> so it is removed with it. Then delete
-the network endpoint group <code>neg-app</code> and the certificate <code>cert-app</code>, and
-under <strong>VPC network ▸ IP addresses</strong> release <code>ip-app</code>.</li>
+the network endpoint group <code>neg-app</code>, the certificate <code>cert-app</code> and the SSL
+policy <code>tls-app</code>, and under <strong>VPC network ▸ IP addresses</strong> release <code>ip-app</code>.</li>
 <li><strong>Network Security ▸ Cloud Armor</strong> → delete <code>armor-app</code>.</li>
 <li><strong>VPC network ▸ Firewall policies</strong> → open <code>fp-edge</code> → remove its association
-with <code>net-perimeter</code> → <strong>Delete</strong> the policy.</li>
+with <code>net-perimeter</code> → <strong>Delete</strong> the policy. Set the network&#39;s enforcement
+order back to <strong>After classic firewall rules</strong>. <strong>Cloud NAT</strong> → delete
+<code>nat-edge</code>, then the Cloud Router <code>cr-edge</code>.</li>
 <li><strong>Cloud Run</strong> → select <code>perimeter-app</code> → <strong>Delete</strong>. Finally remove the
 <code>app.example.com</code> DNS record.</li>
 </ol>
@@ -465,6 +586,11 @@ with <code>net-perimeter</code> → <strong>Delete</strong> the policy.</li>
 <td>$1.93 per 100 GiB</td>
 </tr>
 <tr>
+<td>Cloud NAT, for the egress in §4</td>
+<td>$0.0014/hour per VM that uses it (a flat $0.044/hour above 32) + $0.005/hour per external IP + $0.045/GiB</td>
+<td>$3.65 for its address, plus use</td>
+</tr>
+<tr>
 <td>Cloud IDS endpoint (optional)</td>
 <td>$1.50/hour + $0.07/GB</td>
 <td>$1,095</td>
@@ -481,7 +607,8 @@ with <code>net-perimeter</code> → <strong>Delete</strong> the policy.</li>
 </tr>
 </tbody></table>
 <p>The load balancer and Cloud Armor are about $25 a month before traffic and logging, and a
-Cloud Run backend costs nothing while idle. Cloud IDS is the one large fixed
+Cloud Run backend costs nothing while idle. The Cloud NAT gateway in §4 adds
+a few dollars before traffic. Cloud IDS is the one large fixed
 cost, and it is optional.</p>
 <blockquote>
 <p>List prices in US dollars for us-central1 (Iowa), checked in December 2026 and
@@ -495,10 +622,11 @@ Prices change and differ by region, so confirm with the
 <li><input disabled="" type="checkbox"> Backend (Cloud Run/GKE/MIG) ingress is restricted to the load balancer; no public <code>run.app</code>/node access.</li>
 <li><input disabled="" type="checkbox"> Global external Application LB is the only public entry point; Google-managed TLS; Cloud CDN on.</li>
 <li><input disabled="" type="checkbox"> <strong>Cloud Armor</strong> policy (OWASP preconfigured rules + rate limit + adaptive protection) attached to the backend.</li>
-<li><input disabled="" type="checkbox"> Cloud NGFW/firewall policy controls egress; Cloud NAT keeps backends IP-less; optional Cloud IDS.</li>
+<li><input disabled="" type="checkbox"> Cloud NGFW/firewall policy controls egress and is evaluated <strong>before</strong> the VPC rules; Cloud NAT serves the app subnet only; optional Cloud IDS.</li>
+<li><input disabled="" type="checkbox"> The invoker IAM check is off only for a truly public app; with IAP it is on and only the IAP service agent may invoke.</li>
 <li><input disabled="" type="checkbox"> Backend reaches Cloud SQL over <strong>private IP</strong>; secrets via Secret Manager; baseline org policies intact.</li>
 <li><input disabled="" type="checkbox"> Authenticated apps use <strong>IAP</strong> (or Identity Platform / API Gateway for APIs).</li>
-<li><input disabled="" type="checkbox"> Cloud Armor logging + alerts; TLS 1.2+; HTTP→HTTPS redirect.</li>
+<li><input disabled="" type="checkbox"> Cloud Armor logging + alerts; SSL policy enforces TLS 1.2+; port 80 redirects to HTTPS.</li>
 <li><input disabled="" type="checkbox"> LB/WAF, Cloud Run and deployed NAT/firewall logs reach the retained bucket with verified decisions and narrow reader access.</li>
 <li><input disabled="" type="checkbox"> Verification above passes.</li>
 </ul>

@@ -94,9 +94,19 @@ flowchart TB
 LOCATION=eastus; RG=rg-perimeter
 ```
 
+> The commands are written for **Azure CLI 2.85 or later**. `az afd` now comes
+> from the `cdn` extension, `az network front-door` from `front-door` and
+> `az network firewall` from `azure-firewall`; the CLI offers to install each
+> one the first time you use it. Older CLI versions spell a few `az afd`
+> options differently.
+
 ---
 
 ## 1. Create the hub/edge VNet
+
+A separate VNet holds everything that faces the internet: a subnet for the
+Application Gateway and one for Azure Firewall. Both subnet names and the
+firewall subnet's minimum size (`/26`) are fixed by Azure.
 
 ```bash
 az network vnet create -g $RG -n vnet-edge --address-prefixes 10.1.0.0/16 \
@@ -113,6 +123,12 @@ az network vnet peering create -g $RG -n edge-to-app --vnet-name vnet-edge \
 az network vnet peering create -g $RG -n app-to-edge --vnet-name vnet-perimeter \
   --remote-vnet vnet-edge --allow-vnet-access
 ```
+
+> For more than one spoke, or shared inspection, make this hub the centre of a
+> **hub-and-spoke** layout (or use **Virtual WAN**) and route every spoke
+> through the firewall. Peering is the simplest correct choice for one hub and
+> one app VNet. Peered VNets must not overlap, so `10.1.0.0/16` stays clear of
+> the baseline's range.
 
 ---
 
@@ -139,6 +155,20 @@ az network application-gateway create -g $RG -n agw-perimeter -l $LOCATION \
 The backend pool is the **private** app (its private endpoint FQDN or private IP
 over peering). The app itself has **no public IP**.
 
+In the **baseline VNet**, let the gateway subnet reach the app on 443 and
+nothing else. The baseline's `deny-all-inbound` rule already refuses every
+other source:
+
+```bash
+az network nsg rule create -g $RG --nsg-name nsg-app -n allow-appgw-https \
+  --priority 130 --direction Inbound --access Allow --protocol Tcp \
+  --source-address-prefixes 10.1.0.0/24 --destination-port-ranges 443
+```
+
+Start a new managed rule set in **Detection** mode (`--mode Detection`), watch
+`AGWFirewallLogs` for false positives, then switch to Prevention. The command
+above goes straight to Prevention, which suits an app you have already tested.
+
 ---
 
 ## 3. WAF + CDN at the global edge (Azure Front Door Premium)
@@ -152,9 +182,14 @@ az afd profile create -g $RG --profile-name afd-perimeter --sku Premium_AzureFro
 # WAF policy (managed DRS + bot protection + rate limit) associated to the endpoint
 az network front-door waf-policy create -g $RG -n wafAfd --sku Premium_AzureFrontDoor --mode Prevention
 az network front-door waf-policy managed-rules add -g $RG --policy-name wafAfd \
-  --type Microsoft_DefaultRuleSet --version 2.1
+  --type Microsoft_DefaultRuleSet --version 2.1 --action Block
 az network front-door waf-policy managed-rules add -g $RG --policy-name wafAfd \
   --type Microsoft_BotManagerRuleSet --version 1.0
+# Rate limit: block a client that sends more than 1,000 requests in a minute
+az network front-door waf-policy rule create -g $RG --policy-name wafAfd --name RateLimit \
+  --rule-type RateLimitRule --rate-limit-duration 1 --rate-limit-threshold 1000 \
+  --action Block --priority 100 \
+  --match-variable RequestUri --operator Contains --values /
 
 az afd endpoint create -g $RG --profile-name afd-perimeter --endpoint-name app
 # Origin group + origin = the App Gateway public IP, or an App Service via Private Link:
@@ -165,29 +200,139 @@ az afd origin create -g $RG --profile-name afd-perimeter --origin-group-name og 
   --private-link-resource <app-resource-id> --private-link-sub-resource sites
 ```
 
-Approve the Private Link connection request on the app (Networking blade), add
-your custom domain + managed cert, and set the WAF policy on the endpoint's
-security policy.
+Approve the Private Link request that Front Door just made on the app. Until
+it is approved, the origin stays unreachable:
+
+```bash
+PEC_ID=$(az network private-endpoint-connection list -g $RG --name <app-name> \
+  --type Microsoft.Web/sites \
+  --query "[?properties.privateLinkServiceConnectionState.status=='Pending'].id | [0]" -o tsv)
+az network private-endpoint-connection approve --id "$PEC_ID" --description "Front Door origin"
+```
+
+Then add the custom domain with a managed certificate, a route that sends it to
+the origin group over HTTPS only, and a security policy that puts the WAF in
+front of both the custom domain and the default endpoint:
+
+```bash
+az afd custom-domain create -g $RG --profile-name afd-perimeter --custom-domain-name app \
+  --host-name app.example.com --certificate-type ManagedCertificate --minimum-tls-version TLS12
+CD_ID=$(az afd custom-domain show -g $RG --profile-name afd-perimeter \
+  --custom-domain-name app --query id -o tsv)
+EP_ID=$(az afd endpoint show -g $RG --profile-name afd-perimeter \
+  --endpoint-name app --query id -o tsv)
+WAF_ID=$(az network front-door waf-policy show -g $RG -n wafAfd --query id -o tsv)
+
+az afd route create -g $RG --profile-name afd-perimeter --endpoint-name app \
+  --route-name default --origin-group og --patterns-to-match "[/*]" \
+  --supported-protocols "[Http,Https]" --https-redirect Enabled \
+  --forwarding-protocol HttpsOnly --link-to-default-domain Enabled \
+  --formatted-custom-domains "[{id:$CD_ID}]"
+
+az afd security-policy create -g $RG --profile-name afd-perimeter \
+  --security-policy-name waf \
+  --web-application-firewall "{waf-policy:{id:$WAF_ID},associations:[{domains:[{id:$EP_ID},{id:$CD_ID}],patterns-to-match:[/*]}]}"
+```
+
+Front Door validates the domain with a `_dnsauth.app` TXT record: read its
+value with `az afd custom-domain show ... --query validationProperties`, create
+the record, then point a CNAME for `app.example.com` at the endpoint's host
+name (`az afd endpoint show ... --query hostName`). The managed certificate is
+issued once validation succeeds.
 
 ---
 
 ## 4. The firewall (Azure Firewall in the hub)
 
-```bash
-az network firewall create -g $RG -n fw-edge -l $LOCATION --tier Premium
-az network public-ip create -g $RG -n pip-fw --sku Standard --allocation-method Static
-az network firewall ip-config create -g $RG -f fw-edge -n fwconfig \
-  --public-ip-address pip-fw --vnet-name vnet-edge
+Azure Firewall Premium takes its rules from a **firewall policy**: that is
+where the FQDN allowlist, threat intelligence and intrusion prevention (IDPS)
+live. Create the policy first, then the firewall, then attach one to the other.
 
-# Application rule: allow egress only to approved FQDNs
-az network firewall application-rule create -g $RG -f fw-edge \
-  --collection-name egress-allow --name approved --priority 100 --action Allow \
-  --protocols Https=443 --source-addresses 10.0.0.0/16 \
-  --target-fqdns api.stripe.com '*.blob.core.windows.net'
+```bash
+# 1) The policy: deny known-bad traffic, and allow egress only to approved FQDNs
+az network firewall policy create -g $RG -n fwpol-edge -l $LOCATION --sku Premium \
+  --threat-intel-mode Deny --idps-mode Deny
+az network firewall policy rule-collection-group create -g $RG \
+  --policy-name fwpol-edge -n egress --priority 200
+az network firewall policy rule-collection-group collection add-filter-collection -g $RG \
+  --policy-name fwpol-edge --rule-collection-group-name egress \
+  --name egress-allow --collection-priority 200 --action Allow \
+  --rule-name approved --rule-type ApplicationRule --source-addresses 10.0.0.0/16 \
+  --protocols Https=443 --target-fqdns api.stripe.com '*.blob.core.windows.net'
+
+# 2) The firewall, in AzureFirewallSubnet, with that policy
+az network public-ip create -g $RG -n pip-fw --sku Standard --allocation-method Static
+az network firewall create -g $RG -n fw-edge -l $LOCATION --sku AZFW_VNet --tier Premium
+az network firewall ip-config create -g $RG --firewall-name fw-edge --name fwconfig \
+  --public-ip-address pip-fw --vnet-name vnet-edge
+az network firewall update -g $RG -n fw-edge \
+  --firewall-policy "$(az network firewall policy show -g $RG -n fwpol-edge --query id -o tsv)"
+
+# 3) Send the app subnet's internet-bound traffic through it
+FW_IP=$(az network firewall show -g $RG -n fw-edge \
+  --query "ipConfigurations[0].privateIPAddress" -o tsv)
+az network route-table create -g $RG -n rt-app-egress -l $LOCATION
+az network route-table route create -g $RG --route-table-name rt-app-egress \
+  -n default-to-firewall --address-prefix 0.0.0.0/0 \
+  --next-hop-type VirtualAppliance --next-hop-ip-address $FW_IP
+az network vnet subnet update -g $RG --vnet-name vnet-perimeter -n snet-app \
+  --route-table rt-app-egress
 ```
 
-Add a **route table** on the app subnet sending `0.0.0.0/0` to the firewall's
-private IP, so all app egress is inspected (FQDN filtering + Premium IDPS).
+Anything the policy does not allow is denied, so the app can call the listed
+FQDNs and nothing else. The route table leaves gateway route propagation on:
+if the baseline reaches you over a VPN or ExpressRoute, those more specific
+routes still win, and only internet-bound traffic turns towards the firewall.
+
+> Simpler alternatives: **Azure Firewall Standard** keeps the FQDN allowlist
+> without IDPS and TLS inspection, for about $365 a month less. If you need no
+> L7 egress control at all, skip the firewall and leave the baseline as it is:
+> its workloads have no outbound internet access to begin with.
+
+---
+
+## 5. Lock the origin to Front Door
+
+This applies when Front Door reaches the app **through the Application
+Gateway**. (With a Private Link origin, the app has no public address to lock.)
+The gateway has a public IP, so make sure it honours only requests that came
+through *your* Front Door profile, in two ways:
+
+1. **Service tag**: an NSG on the gateway subnet admits 443 only from
+   `AzureFrontDoor.Backend`, so only Front Door's addresses can connect.
+   Application Gateway v2 also needs its management ports open to
+   `GatewayManager`, and probes from `AzureLoadBalancer`.
+2. **Front Door ID header**: that service tag covers every Front Door
+   customer, so a WAF custom rule also blocks any request whose
+   `X-Azure-FDID` header is not your profile's ID.
+
+```bash
+az network nsg create -g $RG -n nsg-agw -l $LOCATION
+az network nsg rule create -g $RG --nsg-name nsg-agw -n allow-frontdoor-https \
+  --priority 100 --direction Inbound --access Allow --protocol Tcp \
+  --source-address-prefixes AzureFrontDoor.Backend --destination-port-ranges 443
+az network nsg rule create -g $RG --nsg-name nsg-agw -n allow-gateway-manager \
+  --priority 110 --direction Inbound --access Allow --protocol Tcp \
+  --source-address-prefixes GatewayManager --destination-port-ranges 65200-65535
+az network nsg rule create -g $RG --nsg-name nsg-agw -n allow-azure-lb \
+  --priority 120 --direction Inbound --access Allow --protocol '*' \
+  --source-address-prefixes AzureLoadBalancer --destination-port-ranges '*'
+az network nsg rule create -g $RG --nsg-name nsg-agw -n deny-all-inbound \
+  --priority 4096 --direction Inbound --access Deny --protocol '*' \
+  --source-address-prefixes '*' --destination-port-ranges '*'
+az network vnet subnet update -g $RG --vnet-name vnet-edge -n AppGatewaySubnet \
+  --network-security-group nsg-agw
+
+FDID=$(az afd profile show -g $RG --profile-name afd-perimeter --query frontDoorId -o tsv)
+az network application-gateway waf-policy custom-rule create -g $RG \
+  --policy-name waf-agw -n RequireFrontDoorId --priority 5 --rule-type MatchRule --action Block
+az network application-gateway waf-policy custom-rule match-condition add -g $RG \
+  --policy-name waf-agw -n RequireFrontDoorId \
+  --match-variables RequestHeaders.X-Azure-FDID --operator Equal --values "$FDID" --negate true
+```
+
+Do not block outbound internet access on the gateway subnet: Application
+Gateway v2 needs it for its own management traffic.
 
 ---
 
@@ -342,7 +487,15 @@ curl -sI https://app.example.com | head -1                 # 200 (or 302 to logi
 curl -sI https://<app-name>.azurewebsites.net | head -1    # 403 / blocked
 # 3. WAF blocks an attack pattern:
 curl -s "https://app.example.com/?q=' OR 1=1--" -o /dev/null -w '%{http_code}\n'   # 403
-# 4. Portal: app Networking shows Public access = Disabled; Front Door Private Link = Approved.
+# 4. The Application Gateway refuses a request that skipped Front Door (§5):
+curl -sI --max-time 10 https://<app-gateway-public-ip>/ -k | head -1   # 403, or it times out
+# 5. The rate limit trips: more than 1,000 requests in a minute from one address
+for i in $(seq 1 1100); do curl -s -o /dev/null https://app.example.com/; done
+curl -s -o /dev/null -w '%{http_code}\n' https://app.example.com/        # 429 (403 on some configurations)
+# 6. From the app's console or a VM in snet-app, egress is filtered by the firewall:
+curl -sI --max-time 10 https://api.stripe.com | head -1    # reaches the approved FQDN
+curl -sI --max-time 10 https://example.com | head -1       # blocked by the firewall
+# 7. Portal: app Networking shows Public access = Disabled; Front Door Private Link = Approved.
 ```
 
 ---
@@ -364,10 +517,11 @@ az afd profile delete -g $RG --profile-name afd-perimeter
 az network front-door waf-policy delete -g $RG -n wafAfd
 
 # Firewall: detach the app subnet's route table so egress stops pointing at the
-# firewall, then delete the route table, the firewall and its public IP.
+# firewall, then delete the route table, the firewall, its policy and public IP.
 az network vnet subnet update -g $RG --vnet-name vnet-perimeter -n snet-app --route-table null
-az network route-table delete -g $RG -n <route-table-name>
+az network route-table delete -g $RG -n rt-app-egress
 az network firewall delete -g $RG -n fw-edge
+az network firewall policy delete -g $RG -n fwpol-edge
 az network public-ip delete -g $RG -n pip-fw
 
 # Application Gateway, then its WAF policy and public IP
@@ -375,10 +529,13 @@ az network application-gateway delete -g $RG -n agw-perimeter
 az network application-gateway waf-policy delete -g $RG -n waf-agw
 az network public-ip delete -g $RG -n pip-agw
 
-# Peering in both directions, then the hub VNet
+# The rule that let the gateway reach the app, the peering in both directions,
+# then the hub VNet and the gateway subnet's NSG
+az network nsg rule delete -g $RG --nsg-name nsg-app -n allow-appgw-https
 az network vnet peering delete -g $RG -n app-to-edge --vnet-name vnet-perimeter
 az network vnet peering delete -g $RG -n edge-to-app --vnet-name vnet-edge
 az network vnet delete -g $RG -n vnet-edge
+az network nsg delete -g $RG -n nsg-agw
 ```
 
 To remove everything, baseline included, delete the resource group instead
@@ -401,43 +558,65 @@ To remove everything, baseline included, delete the resource group instead
    **AppGatewaySubnet**, a new Standard public IP, WAF policy `waf-agw`. Backend
    pool = the app's private FQDN/IP; HTTPS listener with your certificate;
    routing rule → backend. Create.
+5. In the **baseline** VNet, open `nsg-app` → **Inbound security rules ▸ Add**
+   → source `10.1.0.0/24`, destination port 443, **Allow**, priority 130.
 
 ### C. Front Door Premium + WAF
-5. **Front Door and CDN profiles ▸ Create ▸ Azure Front Door** (Premium). Add an
+6. **Front Door and CDN profiles ▸ Create ▸ Azure Front Door** (Premium). Add an
    **endpoint**, an **origin group**, and an **origin** = the App Gateway public
    IP *or* the App Service via **Private Link** (enable Private Link, then
    **Approve** the request on the app's Networking blade).
-6. Create a **Front Door WAF policy** (Premium) with the **Default Rule Set** +
-   **Bot Manager** + a **rate-limit** custom rule; attach it via a **Security
-   policy** to the endpoint domain.
-7. Add your **custom domain** + managed certificate on the endpoint.
+7. Create a **Front Door WAF policy** (Premium) with the **Default Rule Set** +
+   **Bot Manager** + a **rate-limit** custom rule (1,000 requests per minute,
+   action Block); attach it via a **Security policy** to the endpoint and
+   custom domain.
+8. Add your **custom domain** + managed certificate on the endpoint: create the
+   `_dnsauth` TXT record it asks for, then the CNAME. On the **route**, tick
+   **Redirect all traffic to use HTTPS** and set the forwarding protocol to
+   **HTTPS only**.
 
 ### D. Firewall
-8. **Firewalls ▸ Create** → `fw-edge`, Premium, in **AzureFirewallSubnet**, new
-   public IP. Add an **Application rule collection** allowing egress only to
-   approved FQDNs. Create a **Route table** on the app subnet: `0.0.0.0/0` →
-   **Virtual appliance** = the firewall's private IP.
+9. **Firewall Policies ▸ Create** → `fwpol-edge`, tier **Premium**; **Threat
+   intelligence** mode **Alert and deny**; **IDPS** mode **Alert and deny**.
+   Under **Application rules**, add a rule collection that allows HTTPS from
+   `10.0.0.0/16` only to your approved FQDNs.
+10. **Firewalls ▸ Create** → `fw-edge`, Premium, in `vnet-edge`
+    (**AzureFirewallSubnet**), new public IP, firewall policy `fwpol-edge`.
+11. **Route tables ▸ Create** → `rt-app-egress`; add a route `0.0.0.0/0` →
+    **Virtual appliance** = the firewall's private IP; associate it with
+    `snet-app` in `vnet-perimeter`.
 
-### E. Auth
-9. Open the **App Service ▸ Authentication ▸ Add identity provider ▸ Microsoft**
-   (Entra ID). Set **Restrict access = Require authentication**,
-   **Unauthenticated requests = HTTP 302 redirect to login**. Save.
+### E. Lock the origin to Front Door
+12. **Network security groups ▸ Create** → `nsg-agw`. Inbound rules: allow 443
+    from service tag **AzureFrontDoor.Backend**; allow 65200-65535 from
+    **GatewayManager**; allow any from **AzureLoadBalancer**; deny everything
+    else at priority 4096. Associate it with **AppGatewaySubnet**.
+13. **Front Door profile ▸ Overview** → copy the **Front Door ID**. In
+    `waf-agw` **▸ Custom rules ▸ Add**: if request header `X-Azure-FDID` **does
+    not equal** that ID → **Block**, priority 5.
 
-### F. Verify
-10. Browse `https://app.example.com` (app or login); hit the raw
-    `*.azurewebsites.net` host (**blocked**); send a SQLi-looking query (**403**);
-    confirm App Service **Networking ▸ Public network access = Disabled**.
+### F. Auth
+14. Open the **App Service ▸ Authentication ▸ Add identity provider ▸ Microsoft**
+    (Entra ID). Set **Restrict access = Require authentication**,
+    **Unauthenticated requests = HTTP 302 redirect to login**. Save.
 
-### G. Teardown
-11. **Front Door and CDN profiles** → `afd-perimeter` → **Delete**. Then **Web
+### G. Verify
+15. Browse `https://app.example.com` (app or login); hit the raw
+    `*.azurewebsites.net` host (**blocked**) and the gateway's public IP
+    (**403**); send a SQLi-looking query (**403**); confirm App Service
+    **Networking ▸ Public network access = Disabled**.
+
+### H. Teardown
+16. **Front Door and CDN profiles** → `afd-perimeter` → **Delete**. Then **Web
     Application Firewall policies** → delete `wafAfd`.
-12. **vnet-perimeter ▸ Subnets ▸ snet-app** → set **Route table** to **None** →
-    **Save**, then delete the route table. **Firewalls** → delete `fw-edge`, then
-    its public IP `pip-fw`.
-13. **Application gateways** → delete `agw-perimeter`, then the WAF policy
+17. **vnet-perimeter ▸ Subnets ▸ snet-app** → set **Route table** to **None** →
+    **Save**, then delete `rt-app-egress`. **Firewalls** → delete `fw-edge`,
+    then the policy `fwpol-edge` and the public IP `pip-fw`.
+18. **Application gateways** → delete `agw-perimeter`, then the WAF policy
     `waf-agw` and the public IP `pip-agw`.
-14. **vnet-edge ▸ Peerings** → delete the peering and confirm removing the
-    matching one on `vnet-perimeter`. Then delete `vnet-edge`.
+19. In `nsg-app`, delete the rule `allow-appgw-https`. **vnet-edge ▸ Peerings**
+    → delete the peering and confirm removing the matching one on
+    `vnet-perimeter`. Then delete `vnet-edge` and `nsg-agw`.
 
 To remove everything, baseline included, delete the resource group
 `rg-perimeter` instead.
@@ -456,7 +635,7 @@ To remove everything, baseline included, delete the resource group
 | Standard public IP, each                    | $0.005/hour                                                    | $3.65           |
 | Edge diagnostics and hub flow logs          | Log Analytics ingestion/retention and Blob storage; reuse baseline private access | By usage |
 
-Built exactly as in §1 to §4, with Front Door Premium, Application Gateway
+Built exactly as in §1 to §5, with Front Door Premium, Application Gateway
 WAF v2 and Azure Firewall Premium all running, the edge is about $1,880 a month
 before traffic and logging. The recommended pattern needs only Front Door Premium in front
 of a private App Service, about $330 plus the app, which is why this guide
@@ -476,7 +655,8 @@ reach a private origin over Private Link and has no managed WAF rule sets.
 - [ ] Application Gateway is **WAF_v2** with a managed-rule WAF policy in Prevention.
 - [ ] Front Door Premium fronts the app; origin reached over **Private Link** (no public IP).
 - [ ] A Front Door **WAF policy** (DRS + bot + rate limit) is attached to the endpoint.
-- [ ] Azure Firewall inspects app egress (route table `0.0.0.0/0` → firewall).
+- [ ] Azure Firewall inspects app egress (route table `0.0.0.0/0` → firewall) under a Premium policy with an FQDN allowlist.
+- [ ] If Front Door uses the Application Gateway as its origin, the gateway admits only `AzureFrontDoor.Backend` and requires your `X-Azure-FDID`.
 - [ ] App Service/Container Apps **public access Disabled**, VNet-integrated; state via private endpoints.
 - [ ] Authenticated apps use Easy Auth / Entra ID (or Entra App Proxy for internal apps).
 - [ ] WAF/Firewall diagnostics to Log Analytics; DDoS on public IPs; TLS 1.2+.
