@@ -54,7 +54,15 @@ Each row can also take a **name** (such as "Branch office"). The name labels tha
 network in the diagrams and replaces the guides' example names ("HQ office",
 "Corp VPN egress", "On-call admin") in the allowlist descriptions and comments.
 The first three entries replace the guides' three example ranges; extra entries
-are added to the lists and repeated lines that hold those ranges. They are stored in your browser only and never leave it. Each guide's
+are added to the lists and repeated lines that hold those ranges.
+**Identity provider** picks your sign-in IdP (Microsoft Entra ID, Okta, Google,
+Auth0, PingOne, OneLogin, Keycloak, JumpCloud or Amazon Cognito). The edge
+guides' OIDC examples are written for Okta; choosing another swaps in its
+issuer and endpoints and names it in the edge diagrams. Under **Diagrams:
+private workloads** you can leave the secure Ubuntu VM out of the diagrams,
+rename it, and name up to 12 private workloads (the diagrams list four rows,
+then a count). These only change the diagrams, which the site redraws in the
+browser with `scripts/diagram-browser.js`. All values are stored in your browser only and never leave it. Each guide's
 checklist is tickable too, with its progress saved the same way. **Print / PDF**
 lays the current guide out as a clean document, and the header has a light/dark
 switch.
@@ -81,6 +89,8 @@ records a hash of its Mermaid source, so `npm test` fails until both are
 regenerated together. Labels that show one of the site's "your values"
 (allowlist ranges, hostname, region, project) are tagged with `data-field`;
 the site swaps the reader's values into the SVG in the browser.
+`npm run diagrams` also writes `scripts/diagram-icons.js`, the icons the browser
+needs to redraw diagrams for the workload and IdP options.
 Icons are from
 [Material Design Icons](https://pictogrammers.com/library/mdi/) (Apache-2.0)
 and are embedded at build time; generation needs only Node.js.

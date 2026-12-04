@@ -235,6 +235,24 @@ az webapp auth update -g $RG -n <app-name> --enabled true \
   --unauthenticated-client-action RedirectToLoginPage
 ```
 
+For an IdP other than Entra ID, add it as an OpenID Connect provider. The example
+is Okta; pick your IdP under **Your values** to fill in its discovery URL, then
+complete the `<…>` parts. Keep the client secret in the app setting named by
+`--client-secret-setting-name` (ideally a Key Vault reference), and register
+`https://app.example.com/.auth/login/okta/callback` as the redirect URI in the IdP.
+
+```bash
+# Sign-in IdP: Okta
+az webapp config appsettings set -g $RG -n <app-name> \
+  --settings OIDC_CLIENT_SECRET='@Microsoft.KeyVault(SecretUri=<secret-uri>)'
+az webapp auth openid-connect add -g $RG --name <app-name> \
+  --provider-name okta --client-id <client-id> \
+  --client-secret-setting-name OIDC_CLIENT_SECRET \
+  --openid-configuration https://<your-org>.okta.com/oauth2/default/.well-known/openid-configuration
+az webapp auth update -g $RG -n <app-name> --enabled true \
+  --unauthenticated-client-action RedirectToLoginPage
+```
+
 ### B. Microsoft Entra ID for customers (CIAM) / External ID
 For public sign-up and social/enterprise federation, back Easy Auth (or your app)
 with **Microsoft Entra External ID**.

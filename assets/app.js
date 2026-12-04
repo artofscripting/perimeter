@@ -191,7 +191,7 @@
       ["light", "dark"].forEach(function (theme) {
         var img = document.createElement("img");
         img.className = "diagram-" + theme;
-        img.alt = DIAGRAMS[current.p][current.v];
+        img.alt = diagramAlt(DIAGRAMS[current.p][current.v]);
         img.addEventListener("error", function () {
           if (figure.querySelector(".diagram-error")) return;
           var notice = document.createElement("p");
@@ -229,6 +229,46 @@
     if (i >= list.length) return "not used";
     return i === 2 && list.length > 3 ? list[2] + " +" + (list.length - 3) + " more" : list[i];
   }
+  /* The reader's diagram options: the Ubuntu VM left out or renamed, named
+     workloads, a sign-in IdP. These change a diagram's layout, so the diagram
+     is drawn again in the browser by the same code that generated it
+     (scripts/diagram-browser.js), and then the values are swapped in. */
+  function layoutOptions() {
+    var o = {}, signIn = idpById(values.idp);
+    if (values.ubuntu === false) o.ubuntu = false;
+    if (values.ubuntuName) o.ubuntuName = values.ubuntuName;
+    if (values.workloads) o.workloads = values.workloads;
+    if (signIn) o.idp = signIn.label;
+    return Object.keys(o).length ? o : null;
+  }
+  function diagramAlt(text) {
+    var o = layoutOptions() || {};
+    if (o.ubuntu === false) text = text.replace(/(a )?secure Ubuntu VM, /, "");
+    else if (o.ubuntuName) text = text.replace("secure Ubuntu VM", "secure Ubuntu VM (" + o.ubuntuName + ")");
+    if (o.workloads) text += ". Private workloads: " + o.workloads.join(", ");
+    if (o.idp && current.v === "edge") text += ". Users sign in with " + o.idp;
+    return text;
+  }
+  var renderer = null;
+  function diagramSource(url) {
+    var layout = layoutOptions();
+    var m = /^(?:\.\/)?((?:aws|azure|gcp)\/(?:architecture|public-edge))(-dark)?\.svg$/.exec(url);
+    if (layout && m) {
+      if (!renderer) {
+        renderer = import(new URL("scripts/diagram-browser.js", document.baseURI).href);
+        renderer.catch(function () { renderer = null; });
+      }
+      return renderer.then(function (mod) { return [mod.renderDiagram(m[1], m[2] ? "dark" : "light", layout), true]; });
+    }
+    if (!diagramSources[url]) {
+      diagramSources[url] = fetch(url, { cache: "no-cache" }).then(function (r) {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.text();
+      });
+      diagramSources[url].catch(function () { delete diagramSources[url]; });
+    }
+    return diagramSources[url].then(function (source) { return [source, false]; });
+  }
   function personalizeDiagram(img) {
     var url = img.dataset.src || img.getAttribute("src");
     var wanted = JSON.stringify(values);
@@ -238,16 +278,9 @@
       if (img.getAttribute("src") !== url) img.src = url;
       return;
     }
-    if (!diagramSources[url]) {
-      diagramSources[url] = fetch(url, { cache: "no-cache" }).then(function (r) {
-        if (!r.ok) throw new Error("HTTP " + r.status);
-        return r.text();
-      });
-      diagramSources[url].catch(function () { delete diagramSources[url]; });
-    }
-    diagramSources[url].then(function (source) {
+    diagramSource(url).then(function (result) {
       if (img.dataset.values !== wanted) return;      // the values changed again meanwhile
-      var doc = new DOMParser().parseFromString(source, "image/svg+xml"), changed = false;
+      var doc = new DOMParser().parseFromString(result[0], "image/svg+xml"), changed = result[1];
       if (doc.querySelector("parsererror")) return;
       doc.querySelectorAll("[data-field]").forEach(function (el) {
         var mine = diagramValue(el.getAttribute("data-field"));
@@ -486,6 +519,33 @@
       rules: [/(\bREGION=)us-central1(?![\w-])/g, /(\bregion\s*=\s*")us-central1(?=")/g] }
   ];
 
+  /* Sign-in. The edge guides' OIDC examples use Okta; a known IdP's issuer and
+     endpoints replace Okta's (the <...> parts stay for the reader to complete),
+     and the edge diagrams name it. */
+  var OKTA = "https://<your-org>.okta.com/oauth2/default";
+  function idp(id, label, name, issuer, auth, token, userinfo) {
+    return { id: id, label: label, name: name, issuer: issuer, auth: auth, token: token, userinfo: userinfo };
+  }
+  var ENTRA = "https://login.microsoftonline.com/<tenant-id>", AUTH0 = "https://<tenant>.us.auth0.com";
+  var PING = "https://auth.pingone.com/<env-id>/as", ONELOGIN = "https://<subdomain>.onelogin.com/oidc/2";
+  var KEYCLOAK = "https://<keycloak-host>/realms/<realm>", JUMPCLOUD = "https://oauth.id.jumpcloud.com";
+  var COGNITO = "https://<domain>.auth.<region>.amazoncognito.com/oauth2";
+  var IDPS = [
+    idp("entra", "Microsoft Entra ID", "Microsoft Entra ID", ENTRA + "/v2.0", ENTRA + "/oauth2/v2.0/authorize", ENTRA + "/oauth2/v2.0/token", "https://graph.microsoft.com/oidc/userinfo"),
+    idp("okta", "Okta", "Okta", OKTA, OKTA + "/v1/authorize", OKTA + "/v1/token", OKTA + "/v1/userinfo"),
+    idp("google", "Google", "Google (Workspace / Cloud Identity)", "https://accounts.google.com", "https://accounts.google.com/o/oauth2/v2/auth",
+      "https://oauth2.googleapis.com/token", "https://openidconnect.googleapis.com/v1/userinfo"),
+    idp("auth0", "Auth0", "Auth0 (Okta Customer Identity)", AUTH0 + "/", AUTH0 + "/authorize", AUTH0 + "/oauth/token", AUTH0 + "/userinfo"),
+    idp("pingone", "PingOne", "PingOne (Ping Identity)", PING, PING + "/authorize", PING + "/token", PING + "/userinfo"),
+    idp("onelogin", "OneLogin", "OneLogin", ONELOGIN, ONELOGIN + "/auth", ONELOGIN + "/token", ONELOGIN + "/me"),
+    idp("keycloak", "Keycloak", "Keycloak", KEYCLOAK, KEYCLOAK + "/protocol/openid-connect/auth", KEYCLOAK + "/protocol/openid-connect/token",
+      KEYCLOAK + "/protocol/openid-connect/userinfo"),
+    idp("jumpcloud", "JumpCloud", "JumpCloud", JUMPCLOUD + "/", JUMPCLOUD + "/oauth2/auth", JUMPCLOUD + "/oauth2/token", JUMPCLOUD + "/userinfo"),
+    idp("cognito", "Amazon Cognito", "Amazon Cognito", "https://cognito-idp.<region>.amazonaws.com/<pool-id>", COGNITO + "/authorize", COGNITO + "/token", COGNITO + "/userInfo")
+  ];
+  function idpById(id) { return IDPS.filter(function (p) { return p.id === id; })[0] || null; }
+  var WORKLOADS_MAX = 12;
+
   /* Only values that still pass their own check are used, so a hand-edited
      store cannot put arbitrary text into the page. A store from before the
      list (cidr1..cidr3, empty meaning "keep the example") is read as a list. */
@@ -510,6 +570,16 @@
     }
     return out.some(function (n, i) { return n && (mine || n !== NETS.labels[i]); }) ? out : [];
   }
+  /* The workloads' names label the diagrams only; duplicates are dropped. */
+  function cleanWorkloads(list) {
+    var out = [];
+    (Array.isArray(list) ? list : []).forEach(function (raw) {
+      if (typeof raw !== "string" || out.length >= WORKLOADS_MAX) return;
+      var r = checkName(raw);
+      if (r.value && out.indexOf(r.value) < 0) out.push(r.value);
+    });
+    return out;
+  }
   function loadValues() {
     var out = {}, raw = {};
     try { raw = JSON.parse(localStorage.getItem(STORE_KEY) || "{}") || {}; } catch (e) { raw = {}; }
@@ -524,6 +594,12 @@
       var r = f.check(raw[f.key]);
       if (r.value && r.value !== f.example) out[f.key] = r.value;
     });
+    if (typeof raw.idp === "string" && idpById(raw.idp)) out.idp = raw.idp;
+    if (raw.ubuntu === false) out.ubuntu = false;
+    var ubuntuName = typeof raw.ubuntuName === "string" ? checkName(raw.ubuntuName) : {};
+    if (ubuntuName.value) out.ubuntuName = ubuntuName.value;
+    var workloads = cleanWorkloads(raw.workloads);
+    if (workloads.length) out.workloads = workloads;
     return out;
   }
   function valueCount() {
@@ -587,9 +663,26 @@
     return text;
   }
 
+  /* The reader's IdP in place of the guides' Okta: its URLs, its short name in
+     provider names and callback paths, and its label in "# Sign-in IdP:" comments. */
+  var IDP_MARK = function () { return String.fromCharCode(MARK_BASE + FIELDS.length + 1); };
+  var OKTA_URL = new RegExp(reEscape(OKTA) + "(/v1/(?:authorize|token|userinfo)|/\\.well-known/openid-configuration)?(?![\\w/-])", "g");
+  var OKTA_SLUG = /(--provider-name |\/\.auth\/login\/|providers create-oidc )okta(?![\w-])/g;
+  var OKTA_LABEL = /(# Sign-in IdP: )Okta\b/g;
+  function applyIdp(text, p) {
+    function put(v) { return IDP_MARK() + v + MARK_END; }
+    var tails = { "/v1/authorize": p.auth, "/v1/token": p.token, "/v1/userinfo": p.userinfo,
+      "/.well-known/openid-configuration": p.issuer.replace(/\/$/, "") + "/.well-known/openid-configuration" };
+    OKTA_URL.lastIndex = OKTA_SLUG.lastIndex = OKTA_LABEL.lastIndex = 0;
+    return text.replace(OKTA_URL, function (m, tail) { return put(tail ? tails[tail] : p.issuer); })
+      .replace(OKTA_SLUG, function (m, pre) { return pre + put(p.id); })
+      .replace(OKTA_LABEL, function (m, pre) { return pre + put(p.label); });
+  }
+
   function applyValues(root) {
     var active = FIELDS.filter(function (f) { return values[f.key] || (f.list && values[f.names]); });
-    if (!active.length) return;
+    var signIn = idpById(values.idp);
+    if (!active.length && !signIn) return;
     root.querySelectorAll("code").forEach(function (code) {
       if (code.closest("details:not(.src)")) return;
       var inline = !code.closest("pre");
@@ -607,6 +700,7 @@
             text = text.replace(re, function (m, pre) { return pre + put; });
           });
         });
+        if (signIn) text = applyIdp(text, signIn);
         if (text !== before) t.nodeValue = text;
       });
     });
@@ -624,10 +718,11 @@
         var m = /^([\uE000-\uE0FE])([^\uE000-\uE0FF]*)\uE0FF$/.exec(part);
         var at = m ? m[1].charCodeAt(0) - MARK_BASE : -1;
         var f = FIELDS[at] || null;
-        if (f || at === FIELDS.length) {
+        if (f || at === FIELDS.length || at === FIELDS.length + 1) {
           var span = document.createElement("span");
           span.className = "val";
-          span.title = !f ? "Your name for this network. The guide's examples are " + NETS.labels.join(", ")
+          span.title = at === FIELDS.length + 1 ? "From your identity provider. The guide's example is Okta"
+            : !f ? "Your name for this network. The guide's examples are " + NETS.labels.join(", ")
             : f.list ? "One of your known networks. The guide's examples are " + f.examples.join(", ")
             : "Your value. The guide's example is " + f.example;
           span.textContent = m[2];
@@ -716,6 +811,92 @@
       entry.input.addEventListener("input", function () { judge(entry); });
     });
 
+    function hintFor(set, id, text) {
+      var hint = document.createElement("p");
+      hint.className = "hint"; hint.id = id; hint.textContent = text;
+      set.appendChild(hint);
+    }
+    function fieldset(title) {
+      var set = document.createElement("fieldset"), legend = document.createElement("legend");
+      legend.textContent = title; set.appendChild(legend); holder.appendChild(set);
+      return set;
+    }
+    var signInSet = fieldset("Sign-in (edge guides)");
+    hintFor(signInSet, "val-idp-hint", "The identity provider your users sign in with. It fills the OIDC sign-in examples " +
+      "in the public-edge guides with its issuer and endpoints (the guides' example is Okta) and names it in the edge " +
+      "diagrams. Complete the <\u2026> parts with your own tenant's details.");
+    var idpRow = document.createElement("div"), idpLabel = document.createElement("label"), idpSelect = document.createElement("select");
+    idpRow.className = "field"; idpLabel.htmlFor = idpSelect.id = "val-idp"; idpLabel.textContent = "Identity provider";
+    idpSelect.name = "idp"; idpSelect.setAttribute("aria-describedby", "val-idp-hint");
+    [["", "As in the guides (Okta example)"]].concat(IDPS.map(function (p) { return [p.id, p.name]; })).forEach(function (o) {
+      var option = document.createElement("option");
+      option.value = o[0]; option.textContent = o[1];
+      idpSelect.appendChild(option);
+    });
+    idpRow.appendChild(idpLabel); idpRow.appendChild(idpSelect); signInSet.appendChild(idpRow);
+
+    var diagramSet = fieldset("Diagrams: private workloads");
+    hintFor(diagramSet, "val-wl-hint", "Name the workloads in your private subnet; the diagrams list them (up to four rows, " +
+      "then a count). The secure Ubuntu VM can be left out of the diagrams or given your name for it. These change the " +
+      "diagrams only, not the commands.");
+    var ubuntuRow = document.createElement("div"), ubuntuBox = document.createElement("input"), ubuntuLabel = document.createElement("label");
+    ubuntuRow.className = "field check"; ubuntuBox.type = "checkbox"; ubuntuBox.id = ubuntuLabel.htmlFor = "val-ubuntu";
+    ubuntuLabel.textContent = "Include the secure Ubuntu VM";
+    ubuntuRow.appendChild(ubuntuBox); ubuntuRow.appendChild(ubuntuLabel); diagramSet.appendChild(ubuntuRow);
+    var ubuntuName = makeRow("val-ubuntu-name", "Ubuntu VM name", "Secure Ubuntu 24.04");
+    ubuntuName.input.classList.add("name"); ubuntuName.input.maxLength = 40;
+    ubuntuName.input.addEventListener("input", function () { judgeName(ubuntuName); });
+    ubuntuBox.addEventListener("change", function () { ubuntuName.input.disabled = !ubuntuBox.checked; });
+    diagramSet.appendChild(ubuntuName.row);
+    var wlBox = document.createElement("div"), wlAdd = document.createElement("button"), workloads = [];
+    wlBox.className = "nets";
+    wlAdd.type = "button"; wlAdd.className = "btn small add-net"; wlAdd.id = "values-add-wl"; wlAdd.textContent = "+ Add workload";
+    wlAdd.addEventListener("click", function () { addWorkload("").input.focus(); });
+    diagramSet.appendChild(wlBox); diagramSet.appendChild(wlAdd);
+
+    function addWorkload(name) {
+      var entry = makeRow("", "", ""), remove = document.createElement("button");
+      remove.type = "button"; remove.className = "x net-remove"; remove.textContent = "\u00d7";
+      entry.row.classList.add("wl"); entry.row.insertBefore(remove, entry.msg);
+      entry.input.classList.add("name"); entry.input.maxLength = 40; entry.input.value = name; entry.remove = remove;
+      entry.input.addEventListener("input", judgeWorkloads);
+      remove.addEventListener("click", function () {
+        var at = workloads.indexOf(entry);
+        workloads.splice(at, 1); entry.row.remove(); renumberWorkloads(); judgeWorkloads();
+        (workloads[Math.min(at, workloads.length - 1)] || { input: wlAdd }).input.focus();
+      });
+      workloads.push(entry); wlBox.appendChild(entry.row); renumberWorkloads();
+      return entry;
+    }
+    function renumberWorkloads() {
+      workloads.forEach(function (entry, i) {
+        var id = "val-wl-" + (i + 1);
+        entry.input.id = id; entry.input.name = id; entry.label.htmlFor = id; entry.msg.id = id + "-msg";
+        entry.input.setAttribute("aria-describedby", entry.msg.id + " val-wl-hint");
+        entry.label.textContent = "Workload " + (i + 1);
+        entry.input.placeholder = ["Payroll API", "Customer portal", "Batch jobs"][i] || "Workload name";
+        entry.remove.setAttribute("aria-label", "Remove workload " + (i + 1));
+      });
+      wlAdd.disabled = workloads.length >= WORKLOADS_MAX;
+    }
+    /* returns the name to store ("" for none), or null when invalid */
+    function judgeName(entry) {
+      var r = checkName(entry.input.value);
+      showResult(entry, r.error);
+      return r.error ? null : r.value;
+    }
+    /* returns the names to store, or null when one is invalid; empty rows are skipped */
+    function judgeWorkloads() {
+      var list = [], bad = false;
+      workloads.forEach(function (entry) {
+        var v = judgeName(entry);
+        if (v === null) { bad = true; return; }
+        if (!v) return;
+        if (list.indexOf(v) >= 0) { showResult(entry, v + " is already in the list."); bad = true; return; }
+        list.push(v);
+      });
+      return bad ? null : list;
+    }
     function addNet(value, name) {
       var entry = makeRow("", "", "");
       var remove = document.createElement("button"), nameInput = document.createElement("input");
@@ -796,6 +977,13 @@
       var names = values.netNames || (values.cidrs ? [] : NETS.labels);
       (values.cidrs || NETS.examples).forEach(function (v, i) { addNet(v, names[i] || ""); });
       judgeNets();
+      idpSelect.value = values.idp || "";
+      ubuntuBox.checked = values.ubuntu !== false; ubuntuName.input.disabled = !ubuntuBox.checked;
+      ubuntuName.input.value = values.ubuntuName || ""; judgeName(ubuntuName);
+      workloads.slice().forEach(function (entry) { entry.row.remove(); });
+      workloads = [];
+      (values.workloads || []).forEach(function (name) { addWorkload(name); });
+      renumberWorkloads(); judgeWorkloads();
     }
     function openDialog() { fill(); dialog.showModal(); }
     function clearValues() { values = {}; saveValues(); showValuesState(); repaintInPlace(); }
@@ -816,6 +1004,15 @@
         if (v === null) { firstBad = firstBad || entry.input; return; }
         if (v) next[entry.f.key] = v;
       });
+      if (idpById(idpSelect.value)) next.idp = idpSelect.value;
+      if (!ubuntuBox.checked) next.ubuntu = false;
+      var named = judgeName(ubuntuName);
+      if (named === null) firstBad = firstBad || ubuntuName.input;
+      else if (named) next.ubuntuName = named;
+      var listed = judgeWorkloads();
+      if (listed === null) {
+        firstBad = firstBad || workloads.filter(function (entry) { return entry.row.classList.contains("bad"); })[0].input;
+      } else if (listed.length) next.workloads = listed;
       if (firstBad) { firstBad.focus(); return; }
       values = next; saveValues(); showValuesState();
       dialog.close();

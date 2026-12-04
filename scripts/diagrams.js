@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import { allowlistHeight, nodeHeight } from "./diagram-kit.js";
 
 const knownNetworks = [["HQ office", "203.0.113.0/24", "cidr1"], ["Corp VPN egress", "198.51.100.7/32", "cidr2"], ["On-call admin", "192.0.2.10/32", "cidr3"]];
@@ -42,37 +41,82 @@ const clouds = {
   }
 };
 
-function baseline(p, d) {
-  const row1 = 204, row2 = 304, ubuntuHeight = nodeHeight(2, true), data = 502, dataHeight = nodeHeight(3, true);
-  const sideY = row1 + (row2 + ubuntuHeight - row1 - nodeHeight(2)) / 2;
+// Reader options (the site's "Your values"), all optional:
+//   ubuntu: false      leave the Ubuntu VM out
+//   ubuntuName         a name for it (the OS moves to a detail line)
+//   workloads          names of the private workloads; the first few are drawn
+//   idp                the identity provider the public edge signs users in with
+// With none set, the drawings are the generated ones.
+const SHOWN = 4;
+const listed = (names) => names.length > SHOWN ? [...names.slice(0, SHOWN - 1), `+${names.length - SHOWN + 1} more`] : names;
+const ubuntuCard = (p, o) => o.ubuntuName
+  ? { ...p.ubuntu, title: o.ubuntuName, lines: [p.ubuntu.lines[0], "Ubuntu 24.04 · ufw · hardened"], fit: "title" }
+  : p.ubuntu;
+const loggingCard = (p, o) => o.ubuntu === false
+  ? { ...p.logging, lines: p.logging.lines.filter((line) => !line.includes("Ubuntu")) }
+  : p.logging;
+const footerOf = (node) => node.tag || node.note;
+
+function baseline(p, d, o) {
+  const ubuntu = o.ubuntu !== false, gap = 16, zoneY = 164;
+  const app = o.workloads?.length ? { ...d.app, lines: listed(o.workloads), note: "no public IP · allowlist only", fit: "lines" } : d.app;
+  const appHeight = nodeHeight(app.lines.length, footerOf(app)), ubuntuHeight = nodeHeight(2, true);
+  const stack = appHeight + (ubuntu ? gap + ubuntuHeight : 0);
+  // At least tall enough that the logging card stays clear of the allowlist.
+  const zoneHeight = Math.max(stack + 60, 214), shift = zoneHeight - 266;
+  const row1 = zoneY + 40 + (zoneHeight - 60 - stack) / 2, row2 = row1 + appHeight + gap;
+  const dataZone = 462 + shift, data = 502 + shift, dataHeight = nodeHeight(3, true);
+  const logging = loggingCard(p, o);
+  const sideY = row1 + (stack - nodeHeight(2)) / 2;
   return {
-    accent: p.accent, width: 1000, height: 726, title: d.title, subtitle: d.subtitle,
+    accent: p.accent, width: 1000, height: 726 + shift, title: d.title, subtitle: d.subtitle,
     privateLegend: p.privateLegend, legend: ["allow", "private", "blocked"],
     items: [
       { type: "internet", x: 700, y: 22, w: 260, title: "Public Internet", sub: d.internet, to: [830, 112] },
       { type: "allowlist", x: 40, y: 180, w: 236, heading: "KNOWN NETWORKS", sub: "the one allowlist object", rows: knownNetworks, footer: [p.allowlist] },
-      { type: "node", x: 40, y: data + 11, w: 236, h: nodeHeight(3), ...p.logging },
-      { type: "boundary", x: 316, y: 112, w: 644, h: 566, label: p.network, meta: p.meta },
-      { type: "zone", x: 346, y: 164, w: d.side.inZone ? 584 : 310, h: 266, label: p.appZone },
-      { type: "node", x: 366, y: row1, w: 270, tone: "accent", ...d.app },
-      { type: "node", x: 366, y: row2, w: 270, h: ubuntuHeight, tone: "accent", icon: "ubuntu", ...p.ubuntu },
+      { type: "node", x: 40, y: data + 11, w: 236, h: nodeHeight(logging.lines.length), ...logging },
+      { type: "boundary", x: 316, y: 112, w: 644, h: 566 + shift, label: p.network, meta: p.meta },
+      { type: "zone", x: 346, y: zoneY, w: d.side.inZone ? 584 : 310, h: zoneHeight, label: p.appZone },
+      { type: "node", x: 366, y: row1, w: 270, tone: "accent", ...app },
+      ...ubuntu ? [{ type: "node", x: 366, y: row2, w: 270, h: ubuntuHeight, tone: "accent", icon: "ubuntu", ...ubuntuCard(p, o) }] : [],
       { type: "node", x: d.side.inZone ? 660 : 680, y: sideY, w: 250, h: nodeHeight(2), ...d.side },
-      { type: "zone", x: 346, y: 462, w: 584, h: 188, label: p.dataZone },
+      { type: "zone", x: 346, y: dataZone, w: 584, h: 188, label: p.dataZone },
       { type: "node", x: 366, y: data, w: 266, h: dataHeight, tone: "accent", icon: "lan-connect", ...d.endpoints },
       { type: "node", x: 664, y: data, w: 246, h: dataHeight, icon: "cloud-lock", ...d.services },
       { type: "edge", kind: "allow", points: [[276, row1 + 42], [364, row1 + 42]], label: "allow only", at: [284, row1 + 32] },
-      { type: "edge", kind: "allow", points: [[276, row2 + 53], [364, row2 + 53]] },
-      { type: "edge", kind: "private", points: [[500, row2 + ubuntuHeight], [500, 460]], label: p.inside, at: [512, 444] },
+      ...ubuntu ? [{ type: "edge", kind: "allow", points: [[276, row2 + 53], [364, row2 + 53]] }] : [],
+      { type: "edge", kind: "private", points: [[500, row1 + stack], [500, dataZone - 2]], label: p.inside, at: [512, dataZone - 18] },
       { type: "edge", kind: "private", points: [[632, data + 62], [662, data + 62]] },
       { type: "edge", kind: "private", points: [[364, data + 62], [278, data + 62]], label: "logs", at: [283, data + 52] }
     ]
   };
 }
 
-function edge(p, d) {
-  const top = 470, row1 = 558, row1Height = nodeHeight(3, true), row2 = 774, row2Height = nodeHeight(3);
+function edge(p, d, o) {
+  const top = 470, row1 = 558, row1Height = nodeHeight(3, true), gap = 16;
+  let app = { note: "admin: IP allowlist (baseline)", ...d.app }, gateway = d.gateway;
+  if (o.idp) {
+    const label = d.signIn[1].replace("%s", o.idp);
+    if (d.signIn[0] === "gateway") gateway = { ...gateway, tag: label, fit: "footer" };
+    else app = { ...app, lines: [...app.lines, label], fit: "lines" };
+  }
+  const appHeight = nodeHeight(app.lines.length, true);
+  // The right-hand column: the reader's workloads, then the Ubuntu VM.
+  const right = [];
+  if (o.workloads?.length) right.push({ icon: "server", title: "Private workloads", lines: listed(o.workloads), note: "admin: IP allowlist (baseline)", fit: "lines" });
+  if (o.ubuntu !== false) right.push({ icon: "ubuntu", ...ubuntuCard(p, o) });
+  let y = row1, ubuntuBottom;
+  const column = right.map((node) => {
+    const h = right.length === 1 ? Math.max(row1Height, nodeHeight(node.lines.length, footerOf(node))) : nodeHeight(node.lines.length, footerOf(node));
+    const item = { type: "node", tone: "accent", x: 652, y, w: 276, h, ...node };
+    if (node.icon === "ubuntu") ubuntuBottom = y + h;
+    y += h + gap;
+    return item;
+  });
+  const shift = Math.max(row1 + appHeight, y - gap) + 20 - 702;
+  const row2 = 774 + shift, row2Height = nodeHeight(3);
   return {
-    accent: p.accent, width: 1000, height: 1012, title: d.title, subtitle: d.subtitle,
+    accent: p.accent, width: 1000, height: 1012 + shift, title: d.title, subtitle: d.subtitle,
     privateLegend: p.privateLegend, allowLegend: "admin access from allowlist",
     legend: ["public", "inspect", "private", "nodirect", "allow"],
     items: [
@@ -80,31 +124,30 @@ function edge(p, d) {
       { type: "node", tone: "tint", x: 150, y: 152, w: 700, h: 70, ...d.cdn },
       { type: "pill", tone: "waf", x: 540, y: 167, w: 294, text: d.waf },
       { type: "boundary", x: 120, y: 252, w: 760, h: 178, label: d.edgeNetwork, meta: p.meta, metaFrom: 420 },
-      { type: "node", tone: "accent", x: 150, y: 300, w: 340, h: 106, icon: "sitemap", ...d.gateway },
+      { type: "node", tone: "accent", x: 150, y: 300, w: 340, h: 106, icon: "sitemap", ...gateway },
       { type: "node", x: 510, y: 300, w: 340, h: 106, icon: "wall-fire", ...d.firewall },
-      { type: "boundary", tone: "neutral", x: 320, y: top, w: 640, h: 450, label: d.privateNetwork, badge: d.badge },
-      { type: "zone", x: 336, y: 518, w: 608, h: 184, label: p.appZone },
-      { type: "node", tone: "accent", x: 352, y: row1, w: 280, h: row1Height, icon: "application-cog", note: "admin: IP allowlist (baseline)", ...d.app },
-      { type: "node", tone: "accent", x: 652, y: row1, w: 276, h: row1Height, icon: "ubuntu", ...p.ubuntu },
-      { type: "zone", x: 336, y: 734, w: 608, h: 162, label: p.dataZone },
+      { type: "boundary", tone: "neutral", x: 320, y: top, w: 640, h: 450 + shift, label: d.privateNetwork, badge: d.badge },
+      { type: "zone", x: 336, y: 518, w: 608, h: 184 + shift, label: p.appZone },
+      { type: "node", tone: "accent", x: 352, y: row1, w: 280, h: Math.max(row1Height, appHeight), icon: "application-cog", ...app },
+      ...column,
+      { type: "zone", x: 336, y: 734 + shift, w: 608, h: 162, label: p.dataZone },
       { type: "node", tone: "accent", x: 352, y: row2, w: 280, h: row2Height, icon: "lan-connect", ...d.endpoints },
       { type: "node", x: 652, y: row2, w: 276, h: row2Height, icon: "cloud-lock", ...d.services },
       { type: "allowlist", x: 40, y: 500, w: 236, heading: "KNOWN NETWORKS", sub: "the baseline allowlist", rows: knownNetworks, footer: [p.allowlist] },
-      { type: "node", x: 40, y: row2, w: 236, h: row2Height, ...p.logging },
+      { type: "node", x: 40, y: row2, w: 236, h: nodeHeight(loggingCard(p, o).lines.length), ...loggingCard(p, o) },
       { type: "edge", kind: "public", points: [[500, 132], [500, 150]] },
       { type: "edge", kind: "public", points: [[400, 222], [400, 298]], label: d.origin, at: [412, 244] },
       // Bends right of the private network's tab instead of crossing it.
       { type: "edge", kind: "public", points: [[420, 406], [420, 450], [580, 450], [580, row1 - 2]], label: d.peering, at: [594, 444] },
       { type: "edge", kind: "private", points: [[720, top], [720, 408]], label: "inspected egress", at: [732, 446] },
-      { type: "edge", kind: "private", points: [[492, row1 + row1Height], [492, 732]], label: p.inside, at: [504, 722] },
-      { type: "edge", kind: "private", points: [[790, row1 + row1Height], [790, 732]], label: "agent logs", at: [802, 712] },
+      { type: "edge", kind: "private", points: [[492, row1 + Math.max(row1Height, appHeight)], [492, 732 + shift]], label: p.inside, at: [504, 722 + shift] },
+      ...ubuntuBottom ? [{ type: "edge", kind: "private", points: [[790, ubuntuBottom], [790, 732 + shift]], label: "agent logs", at: [802, 712 + shift] }] : [],
       { type: "edge", kind: "private", points: [[632, row2 + 51], [650, row2 + 51]] },
       { type: "edge", kind: "allow", points: [[276, row1 + 62], [350, row1 + 62]], label: "admin only", at: [282, row1 + 52] },
       { type: "edge", kind: "private", points: [[350, row2 + 51], [278, row2 + 51]], label: "logs", at: [292, row2 + 41] }
     ]
   };
 }
-
 const shared = {
   accent: "shared", width: 1000, height: 500,
   title: "One model across AWS · Azure · GCP",
@@ -131,9 +174,9 @@ const shared = {
 };
 if (150 + allowlistHeight(3, 3) > 452) throw new Error("Shared allowlist overflows");
 
-export const diagrams = [
+export const buildDiagrams = (o = {}) => [
   ["README.md", "architecture", shared],
-  [join("aws", "README.md"), join("aws", "architecture"), baseline(clouds.aws, {
+  ["aws/README.md", "aws/architecture", baseline(clouds.aws, {
     title: "AWS — Locked-down VPC, access by IP allowlist",
     subtitle: "No bastion · all assets private in one VPC · services reached over PrivateLink · logs stay private",
     internet: "no public IPs · no open ingress",
@@ -141,8 +184,9 @@ export const diagrams = [
     side: { inZone: true, icon: "sitemap", title: "Internal LB (optional)", lines: ["allowlist source only", "no 0.0.0.0/0 rules"] },
     endpoints: { title: "VPC endpoints", lines: ["ssm · secretsmanager · sts", "ecr · logs · kms", "Gateway: s3 · dynamodb"], tag: "PrivateLink · private DNS" },
     services: { title: "Managed services", lines: ["RDS (no public access)", "S3 / Secrets Manager", "resolve to 10.0.2.x"] }
-  })],
-  [join("aws", "public-edge.md"), join("aws", "public-edge"), edge(clouds.aws, {
+  }, o)],
+  ["aws/public-edge.md", "aws/public-edge", edge(clouds.aws, {
+    signIn: ["gateway", "+ OIDC sign-in · %s"],
     title: "AWS — Public edge in front of the private VPC",
     subtitle: "CloudFront + WAF → ALB web gateway → private app in the baseline VPC · Network Firewall inspects egress",
     cdn: { icon: "web-check", title: "Amazon CloudFront · CDN + TLS", lines: ["global edge, caching"] },
@@ -157,8 +201,8 @@ export const diagrams = [
     app: { title: "App · ECS Fargate", lines: ["no public IP", "SG accepts 443 from", "the ALB SG only"] },
     endpoints: { title: "VPC endpoints", lines: ["PrivateLink + private DNS", "ssm · logs · secretsmanager", "no NAT for AWS APIs"] },
     services: { title: "Managed services", lines: ["RDS (private)", "S3 / Secrets Manager", "private only"] }
-  })],
-  [join("azure", "README.md"), join("azure", "architecture"), baseline(clouds.azure, {
+  }, o)],
+  ["azure/README.md", "azure/architecture", baseline(clouds.azure, {
     title: "Azure — Locked-down VNet, access by IP allowlist",
     subtitle: "No bastion · all assets private in one VNet · services reached over Private Link · logs stay private",
     internet: "public network access: Disabled",
@@ -166,8 +210,9 @@ export const diagrams = [
     side: { inZone: false, icon: "wall-fire", title: "Azure Firewall (optional)", lines: ["IP Group = source", "single choke point"] },
     endpoints: { title: "Private endpoints", lines: ["Storage · SQL · Key Vault", "ACR · Cosmos DB · Monitor", "Azure Private Link"], tag: "+ Private DNS zones" },
     services: { title: "Managed PaaS", lines: ["public access Disabled", "default action Deny", "resolve to 10.0.2.x"] }
-  })],
-  [join("azure", "public-edge.md"), join("azure", "public-edge"), edge(clouds.azure, {
+  }, o)],
+  ["azure/public-edge.md", "azure/public-edge", edge(clouds.azure, {
+    signIn: ["app", "Easy Auth sign-in · %s"],
     title: "Azure — Public edge in front of the private VNet",
     subtitle: "Front Door + WAF → Application Gateway (WAF v2) → private app in the baseline VNet · Azure Firewall egress",
     cdn: { icon: "web-check", title: "Azure Front Door Premium", lines: ["CDN + TLS · global edge · private origin"] },
@@ -182,8 +227,8 @@ export const diagrams = [
     app: { title: "App Service (private)", lines: ["VNet-integrated", "or Container Apps / AKS", "public access Disabled"] },
     endpoints: { title: "Private endpoints", lines: ["Private Link + DNS zones", "SQL · Storage · Key Vault", "Azure Monitor (AMPLS)"] },
     services: { title: "Managed PaaS", lines: ["Azure SQL (private)", "Storage / Key Vault", "public access Disabled"] }
-  })],
-  [join("gcp", "README.md"), join("gcp", "architecture"), baseline(clouds.gcp, {
+  }, o)],
+  ["gcp/README.md", "gcp/architecture", baseline(clouds.gcp, {
     title: "GCP — Locked-down VPC, access by IP allowlist",
     subtitle: "No bastion · no external IPs · Private Google Access + Private Service Connect · logs stay private",
     internet: "egress denied · no external IPs",
@@ -191,8 +236,9 @@ export const diagrams = [
     side: { inZone: true, icon: "google", title: "Private Google Access", lines: ["on for the subnet", "default-deny egress"] },
     endpoints: { title: "Private Service Connect", lines: ["all-apis endpoint 10.0.0.100", "restricted VIP 199.36.153.4/30", "Private Service Access"], tag: "+ Cloud DNS private zone" },
     services: { title: "Google services", lines: ["Storage / Secret Manager", "Cloud SQL (private IP)", "guarded by VPC-SC"] }
-  })],
-  [join("gcp", "public-edge.md"), join("gcp", "public-edge"), edge(clouds.gcp, {
+  }, o)],
+  ["gcp/public-edge.md", "gcp/public-edge", edge(clouds.gcp, {
+    signIn: ["gateway", "+ IAP sign-in · %s"],
     title: "GCP — Public edge in front of the private backend",
     subtitle: "External Application LB + Cloud Armor + Cloud CDN → private Cloud Run in the baseline VPC · Cloud NGFW egress",
     cdn: { icon: "web-check", title: "Global external Application LB", lines: ["Cloud CDN + TLS · anycast · managed certs"] },
@@ -207,5 +253,7 @@ export const diagrams = [
     app: { title: "Cloud Run service", lines: ["internal + LB ingress only", "Direct VPC egress → snet-app", "no public run.app access"] },
     endpoints: { title: "Private access", lines: ["Private Service Connect", "Service Access peering", "Cloud DNS private zone"] },
     services: { title: "Google services", lines: ["Cloud SQL (private)", "Secret Manager", "VPC-SC guarded"] }
-  })]
+  }, o)]
 ];
+
+export const diagrams = buildDiagrams();

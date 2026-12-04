@@ -6,6 +6,9 @@ import { dirname, extname, join, resolve, sep } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import puppeteer from "puppeteer";
+import { render } from "./diagram-kit.js";
+import { icons } from "./diagram-icons.js";
+import { buildDiagrams } from "./diagrams.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".md": "text/plain" };
@@ -59,6 +62,45 @@ test("diagram labels stay inside their cards and the canvas", { timeout: 60000 }
           });
           assert.deepEqual(problems, [], `${name}: labels overflow`);
         }
+      }
+    }
+    // The site redraws the diagrams for the reader's options; with app.js's
+    // squeeze applied, those must fit just the same.
+    const variants = [{ ubuntu: false }, { ubuntu: false, idp: "Microsoft Entra ID" },
+      { workloads: ["Payroll API", "Customer portal backend", "Reporting jobs", "Billing worker"], ubuntuName: "build-runner-01 (CI)", idp: "PingOne" },
+      { workloads: ["A very long workload name, 32 ch", "b", "c", "d", "e", "f", "g"], ubuntu: false, idp: "Amazon Cognito" },
+      { workloads: ["Payroll API"], ubuntuName: "Ubuntu jump host with long name" }];
+    for (const options of variants) {
+      for (const [, target, spec] of buildDiagrams(options).slice(1)) {
+        await page.setContent(render(spec, "dark", icons));
+        const problems = await page.evaluate(() => {
+          const svg = document.querySelector("svg"), bad = [];
+          for (const label of svg.querySelectorAll("text[data-max]")) {
+            const size = parseFloat(label.getAttribute("font-size")) || 12, max = Number(label.getAttribute("data-max"));
+            if (label.textContent.length * size * 0.58 > max) { label.setAttribute("textLength", max); label.setAttribute("lengthAdjust", "spacingAndGlyphs"); }
+          }
+          const inside = (box, outer, pad) => box.x >= outer.x + pad && box.y >= outer.y + 2 &&
+            box.x + box.width <= outer.x + outer.width - pad && box.y + box.height <= outer.y + outer.height - 2;
+          for (const card of svg.querySelectorAll("g.card, g.zone")) {
+            const frame = card.querySelector("rect").getBBox();
+            for (const label of card.querySelectorAll("text")) if (!inside(label.getBBox(), frame, 8)) bad.push(label.textContent);
+          }
+          const canvas = { x: 0, y: 0, width: svg.viewBox.baseVal.width, height: svg.viewBox.baseVal.height };
+          for (const label of svg.querySelectorAll("text")) if (!inside(label.getBBox(), canvas, 16)) bad.push(label.textContent);
+          const cards = [...svg.querySelectorAll("g.card > rect:first-child")].map((rect) => rect.getBBox());
+          cards.forEach((a, i) => cards.slice(i + 1).forEach((b) => {
+            const pill = a.height === 40 || b.height === 40;   // the WAF pill sits on the CDN card on purpose
+            if (!pill && a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height) bad.push(`cards overlap at ${a.x},${a.y}`);
+          }));
+          return { bad, text: svg.textContent };
+        });
+        const label = `${target} ${JSON.stringify(options)}`;
+        assert.deepEqual(problems.bad, [], `${label}: labels overflow`);
+        assert.equal(problems.text.includes("Ubuntu 24.04"), options.ubuntu !== false, `${label}: Ubuntu VM shown only when included`);
+        for (const name of (options.workloads ?? []).slice(0, 3)) assert(problems.text.includes(name), `${label}: shows ${name}`);
+        if (options.workloads?.length > 4) assert(problems.text.includes(`+${options.workloads.length - 3} more`), `${label}: counts the rest`);
+        if (options.ubuntuName && options.ubuntu !== false) assert(problems.text.includes(options.ubuntuName), label);
+        if (target.endsWith("public-edge") && options.idp) assert(problems.text.includes(options.idp), `${label}: names the IdP`);
       }
     }
   } finally {
@@ -235,6 +277,48 @@ test("site diagrams preserve themes, print, mobile, values, search and error fal
     assert.equal(await page.$eval("#val-net-2-name", (input) => input.value), "Lab (west)", "names come back into the dialog");
     await page.click("#values-close");
 
+    await page.evaluate(() => localStorage.setItem("perimeter.values.v1", JSON.stringify({ idp: "entra", ubuntu: false, workloads: ["Payroll API", "Billing worker"] })));
+    const docDiagrams = () => page.waitForFunction(() => [...document.querySelectorAll("#doc figure.diagram img")].every((image) => image.src.startsWith("data:") && image.complete));
+    for (const [route, issuer] of [
+      ["#aws/edge", '"AuthorizationEndpoint": "https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/authorize"'],
+      ["#azure/edge", "--openid-configuration https://login.microsoftonline.com/<tenant-id>/v2.0/.well-known/openid-configuration"],
+      ["#gcp/edge", '--issuer-uri="https://login.microsoftonline.com/<tenant-id>/v2.0"']]) {
+      await page.goto(base + route, { waitUntil: "networkidle0" });
+      await page.reload({ waitUntil: "networkidle0" });
+      const code = await page.$eval("#doc", (doc) => [...doc.querySelectorAll("pre code")].map((c) => c.textContent).join("\n"));
+      assert(code.includes(issuer), `${route} uses the IdP's endpoints`);
+      assert(code.includes("# Sign-in IdP: Microsoft Entra ID") && !code.includes("okta.com"), `${route} has no Okta left`);
+      if (route === "#azure/edge") assert(code.includes("--provider-name entra"), "provider name follows the IdP");
+      await docDiagrams();
+      const drawn = await page.$$eval("#doc figure.diagram img", (images) => images.map((image) => [image.alt, decodeURIComponent(image.src.split(",")[1])]));
+      for (const [alt, svg] of drawn) {
+        assert(svg.includes("Payroll API") && svg.includes("Billing worker") && svg.includes("Microsoft Entra ID"), `${route} diagram shows workloads and IdP`);
+        assert(!svg.includes("Ubuntu 24.04") && !alt.includes("Ubuntu"), `${route} leaves the Ubuntu VM out`);
+        assert(alt.includes("Private workloads: Payroll API, Billing worker"), `${route} alt text lists workloads`);
+      }
+      assert.deepEqual(await page.evaluate(() => window.cspErrors), [], route);
+    }
+    await page.click("#values-open");
+    assert.equal(await page.$eval("#val-idp", (select) => select.value), "entra");
+    assert.equal(await page.$eval("#val-ubuntu", (box) => box.checked), false);
+    assert(await page.$eval("#val-ubuntu-name", (input) => input.disabled), "the name waits for the VM to be included");
+    assert.equal(await page.$$eval("#values-fields .field.wl", (rows) => rows.length), 2);
+    await page.select("#val-idp", "okta");
+    await page.click("#val-ubuntu");
+    await page.type("#val-ubuntu-name", "Build runner");
+    await page.click("#values-add-wl");
+    await page.type("#val-wl-3", "Batch $jobs");
+    assert(await page.$eval("#val-wl-3-msg", (m) => m.textContent.includes("letters, digits")), "unsafe workload names are refused");
+    await page.click("#val-wl-3", { clickCount: 3 });
+    await page.type("#val-wl-3", "Batch jobs");
+    await page.click('.net-remove[aria-label="Remove workload 1"]');
+    await page.click('#values-form button[type="submit"]');
+    const options = await page.evaluate(() => JSON.parse(localStorage.getItem("perimeter.values.v1")));
+    assert.deepEqual(options, { idp: "okta", ubuntuName: "Build runner", workloads: ["Billing worker", "Batch jobs"] });
+    await docDiagrams();
+    const rerendered = await page.$eval("#doc figure.diagram img", (image) => decodeURIComponent(image.src.split(",")[1]));
+    assert(rerendered.includes("Build runner") && rerendered.includes("Batch jobs") && !rerendered.includes("Payroll API"), "diagram follows the dialog");
+    assert(await page.$eval("#doc", (doc) => [...doc.querySelectorAll(".val")].some((value) => value.textContent === "https://<your-org>.okta.com/oauth2/default")));
     await page.evaluate(() => localStorage.removeItem("perimeter.values.v1"));
     await page.reload({ waitUntil: "networkidle0" });
     assert(await page.$$eval("figure.diagram img", (images) => images.every((image) => image.getAttribute("src").endsWith(".svg"))));

@@ -237,6 +237,41 @@ gcloud iap web add-iam-policy-binding --resource-type=backend-services --service
 IAP is the canonical GCP answer for internal/employee apps that must be reachable
 from anywhere while staying fully authenticated.
 
+To sign users in with your own IdP instead of Google accounts, connect IAP to a
+**Workforce Identity Federation** pool. The example is Okta; pick your IdP under
+**Your values** to fill in its issuer, then complete the `<…>` parts. Create the
+pool's OAuth client (`gcloud iam oauth-clients create`, redirect URI
+`https://iap.googleapis.com/v1/oauth/clientIds/<wif-client-id>:handleRedirect`)
+before the IAP settings step.
+
+```bash
+# Sign-in IdP: Okta. Workforce pools belong to the organization.
+gcloud iam workforce-pools create perimeter-users --organization=<org-id> \
+  --location=global --display-name="Perimeter users"
+gcloud iam workforce-pools providers create-oidc okta \
+  --workforce-pool=perimeter-users --location=global \
+  --issuer-uri="https://<your-org>.okta.com/oauth2/default" \
+  --client-id="<client-id>" --client-secret-value="<client-secret>" \
+  --web-sso-response-type="code" \
+  --web-sso-assertion-claims-behavior="merge-user-info-over-id-token-claims" \
+  --attribute-mapping="google.subject=assertion.sub,google.email=assertion.email"
+cat > iap_settings.yaml <<EOF
+access_settings:
+  identity_sources: ["WORKFORCE_IDENTITY_FEDERATION"]
+  workforce_identity_settings:
+    workforce_pools: ["locations/global/workforcePools/perimeter-users"]
+    oauth2:
+      client_id: "<wif-client-id>"
+      client_secret: "<wif-client-secret>"
+EOF
+gcloud iap settings set iap_settings.yaml --project=$PROJECT \
+  --resource-type=compute --service=bes-app
+rm iap_settings.yaml
+gcloud iap web add-iam-policy-binding --resource-type=backend-services --service=bes-app \
+  --member="principalSet://iam.googleapis.com/locations/global/workforcePools/perimeter-users/*" \
+  --role="roles/iap.httpsResourceAccessor"
+```
+
 ### B. Public sign-up / customer identity
 Use **Identity Platform** (GCIP) for sign-up, social, SAML/OIDC, MFA — either via
 IAP's external-identity integration or validated in-app.

@@ -1,9 +1,5 @@
-import { readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const mdi = JSON.parse(readFileSync(join(root, "node_modules", "@iconify-json", "mdi", "icons.json"), "utf8"));
+// Runs in Node (scripts/index.js) and in the browser (scripts/diagram-browser.js),
+// so it has no imports: the caller passes the Material Design icons it needs.
 
 const base = {
   light: {
@@ -36,8 +32,8 @@ const esc = (value) => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;"
 const n = (value) => Number(value.toFixed(2));
 export const textWidth = (text, size, bold = false) => [...text].length * size * (bold ? 0.58 : 0.53);
 
-function icon(name, x, y, size, color) {
-  const data = mdi.icons[name];
+function icon(icons, name, x, y, size, color) {
+  const data = icons[name];
   if (!data) throw new Error(`Unknown Material Design icon: ${name}`);
   return `<svg x="${n(x)}" y="${n(y)}" width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true">${data.body.replaceAll("currentColor", color)}</svg>`;
 }
@@ -69,7 +65,7 @@ function roundedPath(points, radius = 10) {
   return `${d} L${last[0]},${last[1]}`;
 }
 
-export function render(spec, theme) {
+export function render(spec, theme, icons) {
   const c = base[theme];
   const [accent, accentText, chip] = accents[spec.accent][theme];
   const edgeColor = { allow: c.allow, private: c.private, public: accent, blocked: c.danger };
@@ -115,11 +111,13 @@ export function render(spec, theme) {
         const highlight = item.tone === "accent" || item.tone === "tint";
         const iconColor = highlight ? accent : c.faint;
         const titleSize = item.titleSize ?? 15;
-        let body = `<rect x="${x + 14}" y="${y + 14}" width="28" height="28" rx="8" fill="${iconColor}" fill-opacity="0.15"/>${icon(item.icon, x + 18, y + 18, 20, iconColor)}`;
-        body += text(x + 54, y + 33, item.title, { size: titleSize, weight: 700, color: c.text });
-        item.lines.forEach((line, i) => { body += text(x + 54, y + 55 + i * 18, line, { color: c.muted }); });
+        // fit: true, or "title" / "lines" / "footer": the parts holding reader text, squeezed by the site if too wide
+        const fit = (part) => (item.fit === true || item.fit === part) && w - 64;
+        let body = `<rect x="${x + 14}" y="${y + 14}" width="28" height="28" rx="8" fill="${iconColor}" fill-opacity="0.15"/>${icon(icons, item.icon, x + 18, y + 18, 20, iconColor)}`;
+        body += text(x + 54, y + 33, item.title, { size: titleSize, weight: 700, color: c.text, max: fit("title") });
+        item.lines.forEach((line, i) => { body += text(x + 54, y + 55 + i * 18, line, { color: c.muted, max: fit("lines") }); });
         if (footer) body += text(x + 54, y + 55 + (item.lines.length - 1) * 18 + 22, footer, item.tag
-          ? { size: 11.5, weight: 700, color: accentText } : { size: 11.5, color: c.faint });
+          ? { size: 11.5, weight: 700, color: accentText, max: fit("footer") } : { size: 11.5, color: c.faint, max: fit("footer") });
         out.push(card(x, y, w, h, body, highlight
           ? { stroke: accent, width: item.tone === "tint" ? 2 : 1.75, tint: item.tone === "tint" ? c.tint * 1.6 : 0 } : {}));
         break;
@@ -142,7 +140,7 @@ export function render(spec, theme) {
       }
       case "internet": {
         const h = 62;
-        let body = icon("earth", x + 16, y + 19, 24, c.danger);
+        let body = icon(icons, "earth", x + 16, y + 19, 24, c.danger);
         body += text(x + 52, y + 27, item.title, { size: 14, weight: 700, color: c.dangerText });
         body += text(x + 52, y + 46, item.sub, { size: 11.5, color: c.dangerText });
         out.push(`<g class="card"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12" fill="${c.dangerFill}" stroke="${c.danger}" stroke-width="1.5" stroke-dasharray="6 4"/>${body}</g>`);
@@ -159,7 +157,7 @@ export function render(spec, theme) {
         const titleWidth = textWidth(item.text, 13, true);
         const width = 28 + titleWidth + (item.host ? 10 + textWidth(hostPrefix + host, 13) : 0);
         const start = x + (w - width) / 2, hostX = start + 28 + titleWidth + 10;
-        out.push(`<g class="card"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${h / 2}" fill="${styles[0]}" stroke="${styles[1]}" stroke-width="1.5"/>${icon(styles[3], start, y + h / 2 - 10, 20, styles[2])}${text(start + 28, y + h / 2 + 4.5, item.text, { size: 13, weight: 700, color: styles[2] })}${item.host ? text(hostX, y + h / 2 + 4.5, [[hostPrefix], [host, hostField]], { size: 13, color: c.muted, max: x + w - 20 - hostX }) : ""}</g>`);
+        out.push(`<g class="card"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${h / 2}" fill="${styles[0]}" stroke="${styles[1]}" stroke-width="1.5"/>${icon(icons, styles[3], start, y + h / 2 - 10, 20, styles[2])}${text(start + 28, y + h / 2 + 4.5, item.text, { size: 13, weight: 700, color: styles[2] })}${item.host ? text(hostX, y + h / 2 + 4.5, [[hostPrefix], [host, hostField]], { size: 13, color: c.muted, max: x + w - 20 - hostX }) : ""}</g>`);
         break;
       }
       case "edge":

@@ -331,6 +331,30 @@ aws elbv2 create-rule --listener-arn <https-listener> --priority 10 \
    Type=forward,TargetGroupArn=$TG_ARN,Order=2
 ```
 Use `authenticate-oidc` instead to plug in Okta, Entra ID, Auth0, Google, etc.
+The example below signs users in with Okta; pick your IdP under **Your values**
+to fill in its endpoints, then complete the `<…>` parts. Register
+`https://app.example.com/oauth2/idpresponse` as the redirect URI in the IdP.
+
+```bash
+# Sign-in IdP: Okta. The file holds the client secret; it is deleted at the end.
+cat > oidc-actions.json <<EOF
+[
+  { "Type": "authenticate-oidc", "Order": 1,
+    "AuthenticateOidcConfig": {
+      "Issuer": "https://<your-org>.okta.com/oauth2/default",
+      "AuthorizationEndpoint": "https://<your-org>.okta.com/oauth2/default/v1/authorize",
+      "TokenEndpoint": "https://<your-org>.okta.com/oauth2/default/v1/token",
+      "UserInfoEndpoint": "https://<your-org>.okta.com/oauth2/default/v1/userinfo",
+      "ClientId": "<client-id>",
+      "ClientSecret": "<client-secret>",
+      "OnUnauthenticatedRequest": "authenticate" } },
+  { "Type": "forward", "Order": 2, "TargetGroupArn": "$TG_ARN" }
+]
+EOF
+aws elbv2 create-rule --listener-arn <https-listener> --priority 10 \
+  --conditions Field=path-pattern,Values='/*' --actions file://oidc-actions.json
+rm oidc-actions.json
+```
 
 ### B. Public sign-up / customer identity
 Use a **Cognito user pool** (hosted UI, social + SAML/OIDC federation, MFA) as the
