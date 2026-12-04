@@ -348,7 +348,8 @@ New-MgIdentityConditionalAccessPolicy -BodyParameter @{
 > your emergency-access accounts, start in report-only mode, read the sign-in
 > logs, and only then switch the policy on. The target also covers the Microsoft
 > Entra admin center, so a mistake has to be fixed from an allowed address or
-> from an excluded account.
+> from an excluded account. [If you get locked out](#if-you-get-locked-out)
+> covers the recovery.
 >
 > Three limits to know. It applies to people: service principals need
 > Conditional Access for workload identities, and managed identities are never
@@ -534,6 +535,76 @@ allowlist = [
 
 ---
 
+## If you get locked out
+
+An allowlist with no bastion has one predictable failure. The address you
+connect from changes (the office ISP renumbers, the VPN egress moves, someone
+removes the wrong range) and the perimeter keeps out the people who run it.
+Plan the way back in before you need it.
+
+**Before it happens**
+
+- Keep at least two independent ranges in the allowlist, such as the office and
+  the VPN egress, so one changing does not strand you.
+- Keep a route to your workloads that does not depend on the allowlist: **Run Command** and the **Serial console**, which go through the Azure control plane.
+- Keep one identity outside the console and API restriction: your emergency-access accounts. Give
+  it strong MFA and alert on every use.
+- Know how to see what changed and put it back: the Activity log records every change to the IP Group and the NSG.
+
+### You can reach the portal, but not your workloads
+
+Your address is no longer in the IP Group. Update it, then push the same
+ranges into the NSG rules, which hold their own copy:
+
+```bash
+az network ip-group update -g $RG -n ipg-perimeter-allowlist \
+  --ip-addresses 203.0.113.0/24 198.51.100.7/32 <your-current-ip>/32
+
+ALLOW=$(az network ip-group show -g $RG -n ipg-perimeter-allowlist \
+        --query "ipAddresses" -o tsv | tr '\n' ' ')
+for RULE in allow-ssh allow-rdp allow-https; do
+  az network nsg rule update -g $RG --nsg-name nsg-app -n $RULE \
+    --source-address-prefixes $ALLOW
+done
+
+# Who changed what in the last week?
+az monitor activity-log list -g $RG --offset 7d \
+  --query "[].{when:eventTimestamp, who:caller, what:operationName.value}" -o table
+```
+
+In the portal: **IP groups ▸ ipg-perimeter-allowlist ▸ IP addresses**, then
+**nsg-app ▸ Inbound security rules** and edit the source of each allow rule.
+
+### You need a shell on a VM right now
+
+Run Command goes through the Azure control plane and the VM agent, not through
+the NSG, so it works whatever the allowlist says:
+
+```bash
+az vm run-command invoke -g $RG -n <vm-name> \
+  --command-id RunShellScript --scripts "systemctl status <service>"
+```
+
+Use `RunPowerShellScript` on Windows. When a VM's own network or SSH
+configuration is what broke, open **VM ▸ Help ▸ Serial console** in the portal
+instead. It needs boot diagnostics enabled on the VM.
+
+### The portal and API refuse you too
+
+Conditional Access is blocking the address you are on.
+
+1. Sign in with an **emergency-access account** from the group the policy
+   excludes.
+2. In **Microsoft Entra admin center ▸ Conditional Access**, add your address
+   to the *Perimeter known networks* location, or set the policy back to
+   **Report-only** while you work out what changed.
+
+If no account is excluded and nobody can reach an allowed address, the only
+route left is a Microsoft support case to prove you own the tenant, which takes
+days. That is the whole reason for the excluded group.
+
+---
+
 ## Checklist
 
 - [ ] One **IP Group** holds the entire known allowlist; NSG/firewall rules derive from it.
@@ -543,6 +614,7 @@ allowlist = [
 - [ ] A Private DNS Zone is linked to the VNet for each service so hostnames resolve privately.
 - [ ] Azure Policy denies public IPs and public service access.
 - [ ] Conditional Access blocks Azure management sign-ins outside the known networks; emergency-access accounts are excluded and tested.
+- [ ] The way back in is tested: a second allowlisted range, Run Command, and an emergency-access account.
 - [ ] Verification §7 passes from both an allowlisted and a non-allowlisted source.
 
 ---

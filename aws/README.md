@@ -402,6 +402,7 @@ After you edit the prefix list, rebuild the file and push it again with
 > first, with strong MFA and an alert on its use. Attach the policy to one test
 > user or OU, confirm it behaves, then widen it. Service control policies never
 > apply to the organization's management account, which remains the way back in.
+> [If you get locked out](#if-you-get-locked-out) covers the recovery.
 >
 > Workloads that call AWS through a NAT gateway instead of a VPC endpoint arrive
 > from the NAT's public address: add the endpoint, or add that address to the
@@ -602,6 +603,80 @@ allowlist = [
 
 ---
 
+## If you get locked out
+
+An allowlist with no bastion has one predictable failure. The address you
+connect from changes (the office ISP renumbers, the VPN egress moves, someone
+removes the wrong range) and the perimeter keeps out the people who run it.
+Plan the way back in before you need it.
+
+**Before it happens**
+
+- Keep at least two independent ranges in the allowlist, such as the office and
+  the VPN egress, so one changing does not strand you.
+- Keep a route to your workloads that does not depend on the allowlist: **Session Manager**, which works through the `ssm` endpoints from §5.
+- Keep one identity outside the console and API restriction: the `perimeter-break-glass` role. Give
+  it strong MFA and alert on every use.
+- Know how to see what changed and put it back: a prefix list keeps numbered versions you can restore.
+
+### You can reach the console, but not your workloads
+
+Your address is no longer in the prefix list. Add it, or roll the list back:
+
+```bash
+# What is in the list now, and which version is it?
+aws ec2 get-managed-prefix-list-entries --prefix-list-id "$ALLOWLIST_ID"
+VERSION=$(aws ec2 describe-managed-prefix-lists --prefix-list-ids "$ALLOWLIST_ID" \
+  --query 'PrefixLists[0].Version' --output text)
+
+# Add the address you are on now
+aws ec2 modify-managed-prefix-list --prefix-list-id "$ALLOWLIST_ID" \
+  --current-version "$VERSION" \
+  --add-entries Cidr=<your-current-ip>/32,Description="temporary: recovery"
+
+# Or restore an earlier version of the whole list
+aws ec2 restore-managed-prefix-list-version --prefix-list-id "$ALLOWLIST_ID" \
+  --previous-version <last-good-version> --current-version "$VERSION"
+```
+
+In the console: **VPC ▸ Managed prefix lists ▸** select the list **▸ Entries ▸
+Modify prefix list**. Remove the temporary entry once the permanent range is in.
+
+### You need a shell on a workload right now
+
+Session Manager does not use the security group's inbound rules. The agent on
+the instance dials out through the `ssm` endpoints, so it works whatever the
+allowlist says:
+
+```bash
+aws ssm start-session --target <instance-id>
+```
+
+The instance needs an instance profile with `AmazonSSMManagedInstanceCore`, and
+your machine needs the Session Manager plugin. In the console: **EC2 ▸
+Instances ▸** select the instance **▸ Connect ▸ Session Manager**.
+
+### The console and API refuse you too
+
+The deny policy from §7 does not cover the address you are on. In order of
+preference:
+
+1. Assume the `perimeter-break-glass` role, which the policy exempts, and fix
+   the allowlist or the policy.
+2. If the policy is a service control policy, sign in to the organization's
+   **management account**. Service control policies never apply to it. Then
+   correct the policy or detach it:
+
+   ```bash
+   aws organizations detach-policy --policy-id "$SCP_ID" --target-id <ou-or-account-id>
+   ```
+
+3. If it is an IAM policy in a standalone account, sign in as the account's
+   **root user**. Identity policies do not bind root. Detach the policy from
+   the group, fix it, and stop using root again.
+
+---
+
 ## Checklist
 
 - [ ] VPC has DNS support **and** hostnames enabled.
@@ -612,6 +687,7 @@ allowlist = [
 - [ ] RDS `--no-publicly-accessible`, in private subnets.
 - [ ] Default SG emptied; SCP/Config rules forbid public exposure.
 - [ ] Console and API calls are denied outside the allowlist and the VPC (SCP or IAM deny), with a tested break-glass role.
+- [ ] The way back in is tested: a second allowlisted range, Session Manager, and the break-glass role.
 - [ ] Verification §8 passes from both an allowlisted and a non-allowlisted source.
 
 ---

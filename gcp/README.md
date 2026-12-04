@@ -308,7 +308,8 @@ ranges. Creating a binding needs the Cloud Access Binding Admin role
 
 > **A binding can lock administrators out.** Keep at least one organization
 > administrator in a group that has no binding, and try the level on a small
-> test group before the real one.
+> test group before the real one. [If you get locked out](#if-you-get-locked-out)
+> covers the recovery.
 >
 > A binding applies to the people in the group. Workloads that authenticate as
 > service accounts are governed by the VPC Service Controls perimeter instead,
@@ -552,6 +553,80 @@ allowlist = [
 
 ---
 
+## If you get locked out
+
+An allowlist with no bastion has one predictable failure. The address you
+connect from changes (the office ISP renumbers, the VPN egress moves, someone
+removes the wrong range) and the perimeter keeps out the people who run it.
+Plan the way back in before you need it.
+
+**Before it happens**
+
+- Keep at least two independent ranges in the allowlist, such as the office and
+  the VPN egress, so one changing does not strand you.
+- Keep a route to your workloads that does not depend on the allowlist: **IAP TCP forwarding**, which is admitted by its own firewall rule and IAM role.
+- Keep one identity outside the console and API restriction: an administrators' group that has no access binding. Give
+  it strong MFA and alert on every use.
+- Know how to see what changed and put it back: the audit log records every firewall change.
+
+### You can reach the console, but not your workloads
+
+Your address is no longer in the firewall rule's source ranges. Put it back:
+
+```bash
+ALLOWLIST="203.0.113.0/24,198.51.100.7/32,<your-current-ip>/32"
+gcloud compute firewall-rules update allow-allowlist-mgmt --source-ranges="$ALLOWLIST"
+
+# Who changed a firewall rule in the last week?
+gcloud logging read 'resource.type="gce_firewall_rule" AND protoPayload.methodName:"firewalls"' \
+  --freshness=7d \
+  --format='table(timestamp, protoPayload.authenticationInfo.principalEmail, protoPayload.methodName)'
+```
+
+In the console: **VPC network ▸ Firewall ▸ allow-allowlist-mgmt ▸ Edit** and
+correct the source IPv4 ranges.
+
+### You need a shell on a VM right now
+
+IAP TCP forwarding does not depend on the allowlist. It needs a rule that
+admits Google's IAP range and the *IAP-secured Tunnel User* role:
+
+```bash
+# One time: let the IAP range reach SSH on the workloads
+gcloud compute firewall-rules create allow-iap-ssh --network=net-perimeter \
+  --direction=INGRESS --action=ALLOW --rules=tcp:22 \
+  --source-ranges=35.235.240.0/20 --target-tags=perimeter --priority=1000
+
+gcloud compute ssh <vm-name> --zone=<zone> --tunnel-through-iap
+```
+
+When a VM's own network or SSH configuration is what broke, use the serial
+console: set the instance metadata `serial-port-enable=TRUE`, then run
+`gcloud compute connect-to-serial-port <vm-name> --zone=<zone>`.
+
+### The console and APIs refuse you too
+
+The access level does not cover the address you are on.
+
+1. Sign in as an administrator from the group that has **no binding**.
+2. Correct the level's ranges, or remove the binding until it is right:
+
+   ```bash
+   # After editing /tmp/allowlist-level.yaml
+   gcloud access-context-manager levels update known_ips \
+     --basic-level-spec=/tmp/allowlist-level.yaml --policy=<ACCESS_POLICY_ID>
+
+   gcloud access-context-manager cloud-bindings list --organization=<ORG_ID>
+   gcloud access-context-manager cloud-bindings delete --binding=<BINDING_ID> \
+     --organization=<ORG_ID>
+   ```
+
+If every administrator is bound and nobody can reach an allowed address, only
+Google Cloud support can remove the binding. That is the whole reason for the
+unbound group.
+
+---
+
 ## Checklist
 
 - [ ] Custom-mode VPC; subnet has **Private Google Access** enabled.
@@ -562,6 +637,7 @@ allowlist = [
 - [ ] Cloud SQL (and peers) created with `--no-assign-ip` over Private Service Access.
 - [ ] A **VPC Service Controls** perimeter wraps the services, gated by an access level built from the same known IPs.
 - [ ] The same access level is bound to the administrators' group for the console and APIs, with one admin group left unbound as the way back in.
+- [ ] The way back in is tested: a second allowlisted range, IAP TCP forwarding, and the unbound administrators' group.
 - [ ] Org Policy forbids external IPs and public SQL / bucket access.
 - [ ] Verification §7 passes from both an allowlisted and a non-allowlisted source.
 
