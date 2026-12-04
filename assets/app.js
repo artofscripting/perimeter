@@ -161,6 +161,7 @@
     addCopyButtons(docEl);
     buildToc(docEl);
     addHeadingAnchors(docEl);
+    printMeta();
     if (opts.slug && goToSection(opts.slug, !opts.instant)) return;
     if (opts.scroll) guidesEl.scrollIntoView({ block: "start", behavior: motion(!opts.instant) });
   }
@@ -810,8 +811,9 @@
     var forced = document.documentElement.getAttribute("data-theme");
     var light = document.getElementById("hljs-light"), dark = document.getElementById("hljs-dark");
     // the two code-highlighting stylesheets are switched by their media attribute
-    if (light) light.media = forced ? (forced === "light" ? "all" : "not all") : "(prefers-color-scheme: light)";
-    if (dark) dark.media = forced ? (forced === "dark" ? "all" : "not all") : "(prefers-color-scheme: dark)";
+    // paper always gets the light code theme, whatever the screen shows
+    if (light) light.media = forced ? (forced === "light" ? "all" : "print") : "print, (prefers-color-scheme: light)";
+    if (dark) dark.media = forced ? (forced === "dark" ? "screen" : "not all") : "screen and (prefers-color-scheme: dark)";
     var btn = document.getElementById("theme-toggle"), now = themeNow();
     if (btn) {
       var label = "Switch to " + (now === "dark" ? "light" : "dark") + " theme";
@@ -836,6 +838,35 @@
     if (btn) btn.addEventListener("click", function () { setTheme(themeNow() === "dark" ? "light" : "dark"); });
     if (systemDark.addEventListener) systemDark.addEventListener("change", syncTheme);
     syncTheme();
+  }
+
+  /* ---- print / save as PDF ----
+     The print stylesheet lays out the guide on screen as a document: no
+     header, hero, toolbar or sidebar, wrapped code, link addresses spelled
+     out. Paper is always light, so the theme is switched for the duration. */
+  var themeBeforePrint;
+  function printMeta() {
+    var el = document.getElementById("print-meta");
+    if (!el || !current.p) return;
+    var when = new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+    el.textContent = "Perimeter · " + PROVIDERS[current.p].label + ", " + VARIANTS[current.v].label.toLowerCase() +
+      " · " + location.href.replace(/^https?:\/\//, "") + " · printed " + when +
+      (Object.keys(values).length ? " · commands show your own values" : "");
+  }
+  function initPrint() {
+    var btn = document.getElementById("print-guide");
+    if (btn) btn.addEventListener("click", function () { window.print(); });
+    window.addEventListener("beforeprint", function () {
+      printMeta();
+      themeBeforePrint = document.documentElement.getAttribute("data-theme");
+      document.documentElement.setAttribute("data-theme", "light");
+      syncTheme();
+    });
+    window.addEventListener("afterprint", function () {
+      if (themeBeforePrint) document.documentElement.setAttribute("data-theme", themeBeforePrint);
+      else document.documentElement.removeAttribute("data-theme");
+      syncTheme();
+    });
   }
 
   /* ---- sections ---- */
@@ -948,6 +979,7 @@
     configureMarked();
     registerHcl();
     initTheme();
+    initPrint();
     initValues();
     initSearch();
     tabs.forEach(function (t) {

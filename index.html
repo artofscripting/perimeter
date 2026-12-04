@@ -15,9 +15,9 @@
   <script src="assets/theme.js"></script>
   <link rel="stylesheet" href="assets/styles.css">
   <!-- code highlighting themes: auto light/dark -->
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css" id="hljs-light" media="(prefers-color-scheme: light)"
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css" id="hljs-light" media="print, (prefers-color-scheme: light)"
         integrity="sha384-eFTL69TLRZTkNfYZOLM+G04821K1qZao/4QLJbet1pP4tcF+fdXq/9CdqAbWRl/L" crossorigin="anonymous">
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css" id="hljs-dark" media="(prefers-color-scheme: dark)"
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css" id="hljs-dark" media="screen and (prefers-color-scheme: dark)"
         integrity="sha384-wH75j6z1lH97ZOpMOInqhgKzFkAInZPPSPlZpYKYTOqsaizPvhQZmAtLcPKXpLyH" crossorigin="anonymous">
 </head>
 <body>
@@ -125,6 +125,7 @@
           </div>
           <div class="tools">
             <button class="tool-btn" id="values-open" type="button" aria-haspopup="dialog">Your values<span class="badge" id="values-badge" hidden></span></button>
+            <button class="tool-btn" id="print-guide" type="button">Print / PDF</button>
           </div>
         </div>
         <p class="values-note" id="values-note" hidden>
@@ -140,6 +141,8 @@
             <summary><span class="label">On this page</span><span class="current" id="toc-current"></span></summary>
             <nav id="toc-mobile-list" aria-label="On this page"></nav>
           </details>
+          <!-- shown only on paper: which guide this is, where it came from and when -->
+          <p class="print-meta" id="print-meta"></p>
           <article class="markdown-body" id="doc"></article>
         </div>
       </div>

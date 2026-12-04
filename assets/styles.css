@@ -328,7 +328,9 @@ dialog.values footer { display: flex; justify-content: flex-end; gap: 10px; flex
 /* headings receive focus when jumped to; they are not controls, so no ring */
 .markdown-body :is(h2, h3, h4):focus { outline: none; }
 .markdown-body p, .markdown-body li { color: var(--text); }
-.markdown-body img { max-width: 100%; height: auto; }
+.markdown-body img { max-width: 100%; }
+/* scale an image to the column, but leave one alone when the guide gives it a height (the logo) */
+.markdown-body img:not([height]) { height: auto; }
 .markdown-body hr { border: none; border-top: 1px solid var(--border); margin: 34px 0; }
 .markdown-body ul, .markdown-body ol { padding-left: 1.4em; }
 .markdown-body li { margin: 4px 0; }
@@ -408,3 +410,46 @@ dialog.values footer { display: flex; justify-content: flex-end; gap: 10px; flex
 .notice code { background: var(--surface-2); padding: .1em .4em; border-radius: 6px; }
 
 .loading { color: var(--muted); padding: 40px 0; }
+
+/* ---------- Print / save as PDF ----------
+   Prints the guide that is on screen as a document. */
+.print-meta { display: none; }
+@media print {
+  /* paper is always light, whatever theme is on screen (the tripled :root
+     outranks both dark-theme rules above) */
+  :root:root:root {
+    color-scheme: light;
+    --bg: #ffffff; --surface: #f7f9fc; --surface-2: #eef2f7; --border: #cbd5e1;
+    --text: #111827; --muted: #4b5563; --heading: #0b1220;
+    --accent: #1d4ed8; --accent-soft: #eef2ff; --shadow: none;
+  }
+  .guide { --accent: #1d4ed8 !important; }          /* the per-cloud accent is set inline */
+  @page { margin: 16mm 14mm; }
+  body { font-size: 10.5pt; line-height: 1.45; background: #fff; }
+
+  .site-header, .hero, .guide-toolbar, .values-note, .toc, .toc-mobile, .site-footer,
+  dialog, .copy, .anchor, .src-link, .tasks-bar .link-btn { display: none !important; }
+  .guide { border: none; margin: 0; padding: 0; }
+  .wrap { max-width: none; padding: 0; }
+  .guide-layout { display: block; }
+  .print-meta { display: block; margin: 0 0 14pt; padding-bottom: 6pt; border-bottom: 1px solid #cbd5e1; font-size: 8.5pt; color: #4b5563; }
+
+  .markdown-body h1 { font-size: 20pt; }
+  .markdown-body h2 { font-size: 14pt; margin-top: 18pt; break-after: avoid; }
+  .markdown-body h3 { font-size: 11.5pt; break-after: avoid; }
+  .markdown-body h4 { break-after: avoid; }
+  .markdown-body pre { break-inside: avoid; border-color: #cbd5e1; }
+  .markdown-body pre code.hljs, .markdown-body pre code.plain {
+    white-space: pre-wrap; overflow-wrap: anywhere; overflow: visible; font-size: 8.5pt; padding: 8pt 10pt;
+  }
+  .markdown-body details.src .src-body pre { max-height: none; overflow: visible; }
+  .markdown-body table { display: table; overflow: visible; font-size: 9pt; }
+  .markdown-body tr, .markdown-body img, .markdown-body blockquote, .markdown-body li.task { break-inside: avoid; }
+  .markdown-body details:not(.src) { display: none; }             /* the text copy of a diagram that is printed anyway */
+  .markdown-body details.src { border-color: #cbd5e1; background: none; }
+  .markdown-body a { color: inherit; text-decoration: underline; }
+  .markdown-body a[href^="http"]::after { content: " (" attr(href) ")"; font-size: 8pt; color: #4b5563; overflow-wrap: anywhere; }
+  .markdown-body .val { background: none; border-bottom: none; padding: 0; }
+  .markdown-body li.task.done label { color: inherit; text-decoration: none; }
+  .markdown-body li.task label:hover { background: none; }
+}

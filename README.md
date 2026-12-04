@@ -49,7 +49,9 @@ guides at once and takes you to the matching section.
 **Your values**, above the guide, takes your real ranges, regions, project and
 hostname once and rewrites every command with them, marking each place it
 changed. They are stored in your browser only and never leave it. Each guide's
-checklist is tickable too, with its progress saved the same way.
+checklist is tickable too, with its progress saved the same way. **Print / PDF**
+lays the current guide out as a clean document, and the header has a light/dark
+switch.
 
 The page is locked down the way the guides ask you to lock down everything
 else. The two third-party scripts it loads are version-pinned and checked
