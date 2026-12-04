@@ -1,0 +1,13 @@
+# Copy to terraform.tfvars and edit. Anything left out keeps its default.
+
+region = "us-east-1"
+
+# The known networks. This is the only place the allowlist is defined.
+allowlist = [
+  { cidr = "203.0.113.0/24", description = "HQ office" },
+  { cidr = "198.51.100.7/32", description = "Corp VPN egress" },
+  { cidr = "192.0.2.10/32", description = "On-call admin" },
+]
+
+# Uncomment to add the private PostgreSQL instance (it bills by the hour).
+# create_database = true

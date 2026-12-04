@@ -87,6 +87,9 @@ public app (optionally behind a login) while the app itself stays private.
 
 </details>
 
+Each baseline also ships as a **Terraform module** (`aws/terraform`,
+`azure/terraform`, `gcp/terraform`) in which the allowlist is a single variable.
+
 Each guide is self-contained: reference architecture, copy-pasteable CLI **and a
 full click-by-click console/portal walkthrough** for when CLI isn't an option,
 private DNS setup, policy guardrails that forbid public exposure, a verification

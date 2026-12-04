@@ -1,0 +1,34 @@
+output "network_id" {
+  description = "The private VPC."
+  value       = google_compute_network.this.id
+}
+
+output "network_name" {
+  description = "Name of the VPC, as other resources and gcloud expect it."
+  value       = google_compute_network.this.name
+}
+
+output "subnet_id" {
+  description = "Subnet for private workloads."
+  value       = google_compute_subnetwork.app.id
+}
+
+output "workload_tag" {
+  description = "Put this network tag on a VM so the allowlist rule applies to it."
+  value       = var.workload_tag
+}
+
+output "psc_endpoint_address" {
+  description = "Internal address of the Private Service Connect endpoint for Google APIs."
+  value       = google_compute_global_address.psc.address
+}
+
+output "database_private_ip" {
+  description = "Private address of the Cloud SQL instance, when create_database is true."
+  value       = var.create_database ? google_sql_database_instance.this[0].private_ip_address : null
+}
+
+output "access_level_name" {
+  description = "Full name of the access level, when access_policy_id is set."
+  value       = var.access_policy_id == null ? null : google_access_context_manager_access_level.known_ips[0].name
+}

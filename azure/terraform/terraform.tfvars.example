@@ -1,0 +1,19 @@
+# Copy to terraform.tfvars and edit. Anything left out keeps its default.
+
+subscription_id = "00000000-0000-0000-0000-000000000000"
+location        = "eastus"
+
+# The known networks. This is the only place the allowlist is defined.
+allowlist = [
+  "203.0.113.0/24",  # HQ office
+  "198.51.100.7/32", # Corp VPN egress
+  "192.0.2.10/32",   # On-call admin
+]
+
+# Uncomment to add the private Azure SQL server.
+# create_sql = true
+
+# Uncomment to gate the Azure portal and API with Conditional Access. It starts
+# in report-only mode. Read the lockout warning in the guide first.
+# create_conditional_access = true
+# emergency_access_group_id = "<object id of your emergency-access group>"

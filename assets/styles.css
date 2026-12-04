@@ -250,6 +250,14 @@ figure.diagram figcaption { color: var(--muted); font-size: .88rem; text-align: 
 .markdown-body details summary { cursor: pointer; font-weight: 700; color: var(--heading); }
 .markdown-body details[open] summary { margin-bottom: 8px; }
 
+/* source files from the repository, shown inline (Terraform modules) */
+.markdown-body li.src-item { list-style: none; margin: 8px 0 8px -1.4em; }
+.markdown-body details.src { margin: 0; }
+.markdown-body details.src summary { font-weight: 400; color: var(--text); }
+.markdown-body details.src .src-name code { font-weight: 700; color: var(--heading); }
+.markdown-body details.src .src-body pre { margin: 10px 0 6px; max-height: 70vh; overflow: auto; }
+.markdown-body details.src .src-link { margin: 0 0 4px; font-size: .85rem; }
+
 /* checklists */
 .markdown-body input[type="checkbox"] { margin-right: 8px; }
 

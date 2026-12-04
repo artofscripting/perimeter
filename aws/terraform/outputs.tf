@@ -1,0 +1,49 @@
+output "vpc_id" {
+  description = "The private VPC."
+  value       = aws_vpc.this.id
+}
+
+output "app_subnet_id" {
+  description = "Subnet for private workloads."
+  value       = aws_subnet.app.id
+}
+
+output "endpoint_subnet_id" {
+  description = "Subnet holding the interface endpoints and the database."
+  value       = aws_subnet.endpoints.id
+}
+
+output "private_route_table_id" {
+  description = "Route table of the private subnets. A peered edge VPC adds its route here."
+  value       = aws_route_table.private.id
+}
+
+output "allowlist_prefix_list_id" {
+  description = "The managed prefix list. Reference this in any new ingress rule, never a raw CIDR."
+  value       = aws_ec2_managed_prefix_list.allowlist.id
+}
+
+output "workload_security_group_id" {
+  description = "Attach this to private workloads."
+  value       = aws_security_group.workload.id
+}
+
+output "api_policy_arn" {
+  description = "The console/API allowlist policy. It is not attached to anything: read the lockout warning in the guide first."
+  value       = aws_iam_policy.known_networks_only.arn
+}
+
+output "api_policy_json" {
+  description = "The same policy as JSON, for use as a service control policy."
+  value       = data.aws_iam_policy_document.known_networks_only.json
+}
+
+output "database_address" {
+  description = "Private address of the database, when create_database is true."
+  value       = var.create_database ? aws_db_instance.this[0].address : null
+}
+
+output "database_secret_arn" {
+  description = "Secrets Manager secret that holds the database password."
+  value       = var.create_database ? aws_db_instance.this[0].master_user_secret[0].secret_arn : null
+}

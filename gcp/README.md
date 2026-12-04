@@ -22,6 +22,9 @@ firewall rule covers: see [Lock the console and APIs to the allowlist](#lock-the
 
 > **No CLI access?** Every step below has a click-by-click equivalent in
 > [Doing it by hand (Google Cloud console)](#doing-it-by-hand-google-cloud-console).
+>
+> **Prefer infrastructure as code?** The same build is a Terraform module: see
+> [Build it with Terraform](#build-it-with-terraform).
 
 ---
 
@@ -251,8 +254,9 @@ API layer, so even valid credentials can't copy a bucket to a project outside th
 perimeter. Draw a **service perimeter** around the project and its services:
 
 ```bash
-# Requires an Access Context Manager policy on the org.
-gcloud access-context-manager perimeters create perimeter-prod \
+# Requires an Access Context Manager policy on the org. Perimeter and access
+# level names take letters, digits and underscores only (no hyphens).
+gcloud access-context-manager perimeters create perimeter_prod \
   --title="perimeter-prod" --resources=projects/<PROJECT_NUMBER> \
   --restricted-services=storage.googleapis.com,sqladmin.googleapis.com,secretmanager.googleapis.com \
   --policy=<ACCESS_POLICY_ID>
@@ -268,7 +272,7 @@ cat > /tmp/allowlist-level.yaml <<'YAML'
     - 198.51.100.7/32
     - 192.0.2.10/32
 YAML
-gcloud access-context-manager levels create known-ips \
+gcloud access-context-manager levels create known_ips \
   --title="Known IPs" --basic-level-spec=/tmp/allowlist-level.yaml \
   --policy=<ACCESS_POLICY_ID>
 ```
@@ -277,8 +281,8 @@ Attach the level to the perimeter, so calls to the restricted services that
 come from outside it are admitted only from the known ranges:
 
 ```bash
-gcloud access-context-manager perimeters update perimeter-prod \
-  --add-access-levels=known-ips --policy=<ACCESS_POLICY_ID>
+gcloud access-context-manager perimeters update perimeter_prod \
+  --add-access-levels=known_ips --policy=<ACCESS_POLICY_ID>
 ```
 
 ### Lock the console and APIs to the allowlist
@@ -294,7 +298,7 @@ GROUP_ID=$(gcloud identity groups describe <admins-group@example.com> \
 
 gcloud access-context-manager cloud-bindings create \
   --group-key="$GROUP_ID" \
-  --level=accessPolicies/<ACCESS_POLICY_ID>/accessLevels/known-ips \
+  --level=accessPolicies/<ACCESS_POLICY_ID>/accessLevels/known_ips \
   --organization=<ORG_ID>
 ```
 
@@ -480,7 +484,7 @@ bar).
     (deny), `sql.restrictPublicIp`, `storage.publicAccessPrevention`.
 14. **Security ▸ Chrome Enterprise Premium** → in the section for securing the
     Google Cloud console and APIs choose **Manage access** → add your
-    administrators' group and select the `known-ips` access level. Leave one
+    administrators' group and select the `known_ips` access level. Leave one
     administrators' group without a binding as the way back in.
 
 ### G. Verify in the console
@@ -492,6 +496,59 @@ bar).
     Controls** shows the perimeter enforced.
 19. Sign in as a bound administrator from a network outside the allowlist: the
     console refuses access.
+
+---
+
+## Build it with Terraform
+
+The same baseline as a Terraform module, in [`terraform/`](terraform/). The
+allowlist is one variable, `allowlist`. It feeds the ingress firewall rule and,
+when you supply an access policy, the access level that gates the APIs.
+
+```bash
+cd gcp/terraform
+cp terraform.tfvars.example terraform.tfvars     # then put your real values in it
+gcloud auth application-default login
+terraform init
+terraform plan                                    # read it before you apply
+terraform apply
+```
+
+```hcl
+# terraform.tfvars: the only place the known networks are defined
+allowlist = [
+  "203.0.113.0/24",  # HQ office
+  "198.51.100.7/32", # Corp VPN egress
+  "192.0.2.10/32",   # On-call admin
+]
+```
+
+| Part of this guide                         | In the module                                                         |
+| ------------------------------------------ | --------------------------------------------------------------------- |
+| §1 VPC and subnet                          | Yes                                                                   |
+| §2 Allowlist and firewall                  | Yes. Default-deny both ways, and one rule trusts the allowlist         |
+| §2 Hierarchical firewall policy            | No. It is an organization-level object                                 |
+| §3 Restricted VIP, Private Service Connect | Yes                                                                   |
+| §3 Managed-service peering and Cloud SQL   | The peering always; the database is opt-in (`create_database`)         |
+| §4 Access level and service perimeter      | Opt-in (`access_policy_id`). Apply from an allowlisted address         |
+| §4 Console and API binding                 | Opt-in (`admin_group_id`). Read the lockout warning first              |
+| §5 Private DNS for your own names          | Yes (`private_zone_dns_name`)                                          |
+| §6 Organization policies                   | Opt-in (`enforce_org_policies`)                                        |
+
+**Files**
+
+- [`versions.tf`](terraform/versions.tf): Terraform and provider versions
+- [`variables.tf`](terraform/variables.tf): every input, starting with the allowlist
+- [`main.tf`](terraform/main.tf): the network, firewall, private access and perimeter
+- [`outputs.tf`](terraform/outputs.tf): IDs and addresses for your own workloads
+- [`terraform.tfvars.example`](terraform/terraform.tfvars.example): a starting point for your values
+
+> **Check before you apply.** This module was written against version 8 of
+> the `hashicorp/google` provider. It was syntax-checked and every argument was compared
+> with the provider documentation, but it has **not** been run through
+> `terraform validate` or applied to a live project. Run `terraform validate`,
+> read the plan, and try it in a sandbox first. State is kept locally unless
+> you add a backend.
 
 ---
 

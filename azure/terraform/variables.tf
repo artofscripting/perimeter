@@ -1,0 +1,116 @@
+variable "subscription_id" {
+  description = "Subscription to build in."
+  type        = string
+}
+
+variable "location" {
+  description = "Azure region to build in."
+  type        = string
+  default     = "eastus"
+}
+
+variable "resource_group_name" {
+  description = "Resource group that holds everything."
+  type        = string
+  default     = "rg-perimeter"
+}
+
+variable "name" {
+  description = "Short name used in resource names."
+  type        = string
+  default     = "perimeter"
+}
+
+# ------------------------------------------------------------------ the allowlist
+# The known networks: the only sources allowed to reach anything. This is the
+# one place the allowlist is defined. It feeds the IP Group, the NSG rule and,
+# when enabled, the Conditional Access named location.
+variable "allowlist" {
+  description = "Known networks allowed in. Edit this one variable to change who has access."
+  type        = list(string)
+  default     = ["203.0.113.0/24", "198.51.100.7/32", "192.0.2.10/32"]
+
+  validation {
+    condition     = length(var.allowlist) > 0 && alltrue([for c in var.allowlist : can(cidrhost(c, 0))])
+    error_message = "The allowlist cannot be empty, and every entry needs a valid CIDR."
+  }
+
+  validation {
+    condition     = alltrue([for c in var.allowlist : !endswith(c, "/0")])
+    error_message = "A /0 range admits the whole internet, which defeats the allowlist."
+  }
+}
+
+variable "allowed_ports" {
+  description = "TCP ports the allowlist may reach on workloads."
+  type        = list(string)
+  default     = ["22", "3389", "443"]
+}
+
+# ------------------------------------------------------------------ network
+variable "vnet_cidr" {
+  description = "Address space of the VNet."
+  type        = string
+  default     = "10.0.0.0/16"
+}
+
+variable "app_subnet_cidr" {
+  description = "Subnet for private workloads."
+  type        = string
+  default     = "10.0.1.0/24"
+}
+
+variable "pe_subnet_cidr" {
+  description = "Subnet for private endpoints."
+  type        = string
+  default     = "10.0.2.0/24"
+}
+
+# ------------------------------------------------------------------ optional parts
+variable "create_storage" {
+  description = "Create the private storage account from section 5 of the guide."
+  type        = bool
+  default     = true
+}
+
+variable "create_sql" {
+  description = "Create the private Azure SQL server from section 5 of the guide."
+  type        = bool
+  default     = false
+}
+
+variable "sql_admin_login" {
+  description = "Administrator login for the SQL server."
+  type        = string
+  default     = "sqladmin"
+}
+
+variable "assign_policies" {
+  description = "Assign the Azure Policy guardrail that denies public IPs on network interfaces."
+  type        = bool
+  default     = true
+}
+
+# ------------------------------------------------------------------ portal and API
+variable "create_conditional_access" {
+  description = "Create the Conditional Access named location and block policy. Needs Microsoft Entra ID P1 and a Conditional Access Administrator."
+  type        = bool
+  default     = false
+}
+
+variable "emergency_access_group_id" {
+  description = "Object ID of the group that holds your emergency-access accounts. It is excluded from the block policy and is required when create_conditional_access is true."
+  type        = string
+  default     = null
+}
+
+variable "conditional_access_state" {
+  description = "State of the block policy. It starts in report-only mode: read the sign-in logs before you change this to enabled."
+  type        = string
+  default     = "enabledForReportingButNotEnforced"
+
+  validation {
+    condition     = contains(["enabled", "disabled", "enabledForReportingButNotEnforced"], var.conditional_access_state)
+    error_message = "Use enabled, disabled or enabledForReportingButNotEnforced."
+  }
+}

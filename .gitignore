@@ -1,1 +1,11 @@
 # nothing to ignore yet — static docs site
+
+# Terraform working files. Never commit state or real variable values: both can
+# hold secrets and your real network ranges.
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+terraform.tfvars
+*.auto.tfvars
+crash.log

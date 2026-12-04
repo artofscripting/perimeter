@@ -20,6 +20,9 @@ covers: see [Lock the console and API to the allowlist](#lock-the-console-and-ap
 
 > **No CLI access?** Every step below has a click-by-click equivalent in
 > [Doing it by hand (web console)](#doing-it-by-hand-web-console).
+>
+> **Prefer infrastructure as code?** The same build is a Terraform module: see
+> [Build it with Terraform](#build-it-with-terraform).
 
 ---
 
@@ -148,7 +151,7 @@ the whole environment by editing it — never by touching individual rules.
 ```bash
 ALLOWLIST_ID=$(aws ec2 create-managed-prefix-list \
   --prefix-list-name perimeter-allowlist \
-  --max-entries 50 --address-family IPv4 \
+  --max-entries 10 --address-family IPv4 \
   --entries \
      Cidr=203.0.113.0/24,Description="HQ office" \
      Cidr=198.51.100.7/32,Description="Corp VPN egress" \
@@ -156,6 +159,11 @@ ALLOWLIST_ID=$(aws ec2 create-managed-prefix-list \
   --query 'PrefixList.PrefixListId' --output text)
 echo "ALLOWLIST=$ALLOWLIST_ID"
 ```
+
+Keep `--max-entries` small. Each security-group rule that references the list
+counts as that many rules toward the group's quota (60 by default), so three
+rules against a 50-entry list would not fit. Raise it later with
+`aws ec2 modify-managed-prefix-list --max-entries` when you need more room.
 
 **To change who can reach the environment later**, edit the list once:
 
@@ -471,7 +479,9 @@ region — VPC resources are regional, so pick it before you start.
 
 ### C. The allowlist (managed prefix list)
 6. VPC console → **Managed prefix lists ▸ Create prefix list** → name
-   `perimeter-allowlist`, Max entries `50`, Family `IPv4`. **Add new entry** per
+   `perimeter-allowlist`, Max entries `10` (each rule that uses the list counts
+   as that many rules toward a security group's quota of 60), Family `IPv4`.
+   **Add new entry** per
    row: `203.0.113.0/24` (HQ), `198.51.100.7/32` (VPN), `192.0.2.10/32` (admin)
    → **Create**. *This one object is the perimeter — edit it to change access.*
 
@@ -538,6 +548,57 @@ region — VPC resources are regional, so pick it before you start.
     endpoint is a private address.
 24. Sign in from a network outside the allowlist: the console opens, but every
     page reports that you are not authorized.
+
+---
+
+## Build it with Terraform
+
+The same baseline as a Terraform module, in [`terraform/`](terraform/). The
+allowlist is one variable, `allowlist`. It feeds the managed prefix list that
+every ingress rule references and the policy that gates the console and API,
+so changing access is one edit and one `terraform apply`.
+
+```bash
+cd aws/terraform
+cp terraform.tfvars.example terraform.tfvars     # then put your real ranges in it
+terraform init
+terraform plan                                    # read it before you apply
+terraform apply
+```
+
+```hcl
+# terraform.tfvars: the only place the known networks are defined
+allowlist = [
+  { cidr = "203.0.113.0/24", description = "HQ office" },
+  { cidr = "198.51.100.7/32", description = "Corp VPN egress" },
+  { cidr = "192.0.2.10/32", description = "On-call admin" },
+]
+```
+
+| Part of this guide                  | In the module                                                                |
+| ----------------------------------- | ---------------------------------------------------------------------------- |
+| §1–§2 VPC, subnets, routing         | Yes. Private subnets in two AZs, with no internet gateway                     |
+| §3–§4 Allowlist and security groups | Yes. One prefix list, and every ingress rule points at it                     |
+| §5 Private service access           | Yes. Interface and gateway endpoints; the database is opt-in (`create_database`) |
+| §6 Private DNS                      | Yes (`private_zone_name`)                                                    |
+| §7 Guardrails                       | The default security group is emptied. SCPs and Config rules stay manual      |
+| §7 Console and API                  | The policy is created but **not attached**, because attaching it can lock you out |
+| Public ingress subnet and ALB       | No. The module builds the VPN-only variant                                    |
+
+**Files**
+
+- [`versions.tf`](terraform/versions.tf): Terraform and provider versions
+- [`variables.tf`](terraform/variables.tf): every input, starting with the allowlist
+- [`main.tf`](terraform/main.tf): the network, allowlist, endpoints and database
+- [`outputs.tf`](terraform/outputs.tf): IDs and addresses for your own workloads
+- [`terraform.tfvars.example`](terraform/terraform.tfvars.example): a starting point for your values
+
+> **Check before you apply.** This module was written against version 6 of
+> the `hashicorp/aws` provider. It was syntax-checked and every argument was compared
+> with the provider documentation, but it has **not** been run through
+> `terraform validate` or applied to a live account. Run `terraform validate`,
+> read the plan, and try it in a sandbox first. State is kept locally unless
+> you add a backend.
 
 ---
 

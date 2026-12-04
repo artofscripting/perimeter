@@ -21,6 +21,9 @@ covers: see [Lock the portal and API to the allowlist](#lock-the-portal-and-api-
 
 > **No CLI access?** Every step below has a click-by-click equivalent in
 > [Doing it by hand (Azure portal)](#doing-it-by-hand-azure-portal).
+>
+> **Prefer infrastructure as code?** The same build is a Terraform module: see
+> [Build it with Terraform](#build-it-with-terraform).
 
 ---
 
@@ -476,6 +479,58 @@ no CLI.
 19. **Conditional Access ▸ Sign-in logs** → a sign-in to Azure management from
     outside the known networks shows the policy result **Failure** (or
     **Report-only: Failure** before you switch it on).
+
+---
+
+## Build it with Terraform
+
+The same baseline as a Terraform module, in [`terraform/`](terraform/). The
+allowlist is one variable, `allowlist`. It feeds the IP Group, the NSG rule
+and, if you switch it on, the Conditional Access named location, so the ranges
+are no longer typed in three places.
+
+```bash
+cd azure/terraform
+cp terraform.tfvars.example terraform.tfvars     # then put your real values in it
+az login
+terraform init
+terraform plan                                    # read it before you apply
+terraform apply
+```
+
+```hcl
+# terraform.tfvars: the only place the known networks are defined
+allowlist = [
+  "203.0.113.0/24",  # HQ office
+  "198.51.100.7/32", # Corp VPN egress
+  "192.0.2.10/32",   # On-call admin
+]
+```
+
+| Part of this guide           | In the module                                                                    |
+| ---------------------------- | -------------------------------------------------------------------------------- |
+| §1 VNet and subnets          | Yes. Both subnets have default outbound access switched off                       |
+| §2–§3 Allowlist and NSG      | Yes. One variable feeds the IP Group and the NSG rule                             |
+| §4 Azure Firewall            | No. It is optional in the guide too                                               |
+| §5 Private endpoints         | Storage by default, Azure SQL with `create_sql`. One row adds another service     |
+| §6 Azure Policy              | One built-in assignment (`assign_policies`)                                       |
+| §6 Portal and API            | Opt-in (`create_conditional_access`), and report-only until you change the state  |
+| VPN gateway                  | No                                                                                |
+
+**Files**
+
+- [`versions.tf`](terraform/versions.tf): Terraform and provider versions
+- [`variables.tf`](terraform/variables.tf): every input, starting with the allowlist
+- [`main.tf`](terraform/main.tf): the network, allowlist, private endpoints and Conditional Access
+- [`outputs.tf`](terraform/outputs.tf): IDs and addresses for your own workloads
+- [`terraform.tfvars.example`](terraform/terraform.tfvars.example): a starting point for your values
+
+> **Check before you apply.** This module was written against version 5 of
+> the `hashicorp/azurerm` provider. It was syntax-checked and every argument was compared
+> with the provider documentation, but it has **not** been run through
+> `terraform validate` or applied to a live subscription. Run `terraform validate`,
+> read the plan, and try it in a sandbox first. State is kept locally unless
+> you add a backend.
 
 ---
 

@@ -1,0 +1,24 @@
+# Copy to terraform.tfvars and edit. Anything left out keeps its default.
+
+project_id = "perimeter-prod"
+region     = "us-central1"
+
+# The known networks. This is the only place the allowlist is defined.
+allowlist = [
+  "203.0.113.0/24",  # HQ office
+  "198.51.100.7/32", # Corp VPN egress
+  "192.0.2.10/32",   # On-call admin
+]
+
+# Uncomment to add the private Cloud SQL instance (it bills by the hour).
+# create_database = true
+
+# Uncomment to set the project-level organization policies.
+# enforce_org_policies = true
+
+# Uncomment to create the access level and the VPC Service Controls perimeter.
+# Run Terraform from an allowlisted address, and read the lockout warning in
+# the guide before you bind an administrators' group.
+# access_policy_id = "123456789012"
+# organization_id  = "123456789012"
+# admin_group_id   = "<group id>"

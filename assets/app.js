@@ -21,6 +21,8 @@
     edge: { label: "Public edge app",  file: "public-edge.md" }
   };
   var ACCENTS = { aws: "#ff9900", azure: "#0078d4", gcp: "#1a73e8" };
+  var REPO = "https://github.com/artofscripting/perimeter";
+  var SOURCE_FILE = /\.(tf|hcl|tfvars(\.example)?)$/;   // files shown inline rather than downloaded
 
   var docEl = document.getElementById("doc");
   var tocEl = document.getElementById("toc");
@@ -75,6 +77,31 @@
     }
   }
 
+  /* The highlight.js bundle has no Terraform grammar, so teach it a small one. */
+  function registerHcl() {
+    if (!window.hljs || hljs.getLanguage("hcl")) return;
+    hljs.registerLanguage("hcl", function (h) {
+      return {
+        name: "HCL",
+        aliases: ["terraform", "tf"],
+        keywords: {
+          keyword: "resource data variable output locals module provider terraform dynamic content " +
+                   "lifecycle precondition validation for in if else",
+          literal: "true false null"
+        },
+        contains: [
+          h.HASH_COMMENT_MODE,
+          h.C_LINE_COMMENT_MODE,
+          h.C_BLOCK_COMMENT_MODE,
+          { className: "string", begin: /"/, end: /"/,
+            contains: [h.BACKSLASH_ESCAPE, { className: "subst", begin: /\$\{/, end: /\}/ }] },
+          { className: "number", begin: /\b\d+(\.\d+)?\b/ },
+          { className: "attr", begin: /^[ \t]*[A-Za-z_][\w-]*(?=[ \t]*=[^=])/ }
+        ]
+      };
+    });
+  }
+
   /* ---- rendering ---- */
   /* opts: { scroll: go to the top of the guide, slug: go to a section,
              instant: jump rather than glide (used for the first load) } */
@@ -126,6 +153,7 @@
     docEl.innerHTML = html;
     addHeadingIds(docEl);
     fixLinks(docEl, base);
+    addSourceViewers(docEl);
     highlight(docEl);
     addCopyButtons(docEl);
     buildToc(docEl);
@@ -187,8 +215,62 @@
         a.setAttribute("href", hashFor(current.p, m[1] === "README" ? "base" : "edge", m[2] || ""));
         return;                                  // a plain hash link: the router takes it from here
       }
-      if (isRelative(h)) a.setAttribute("href", base + "/" + h);
-      else { a.setAttribute("target", "_blank"); a.setAttribute("rel", "noopener"); }
+      if (!isRelative(h)) { a.setAttribute("target", "_blank"); a.setAttribute("rel", "noopener"); return; }
+      var path = base + "/" + h.replace(/^\.\//, "");
+      if (/\/$/.test(h) || SOURCE_FILE.test(h)) {
+        // a folder or a source file: the page has nothing to show at that
+        // address, so link to it in the repository (source files also get an
+        // inline viewer, below)
+        a.setAttribute("href", REPO + (/\/$/.test(h) ? "/tree/main/" : "/blob/main/") + path);
+        a.setAttribute("target", "_blank"); a.setAttribute("rel", "noopener");
+        if (SOURCE_FILE.test(h)) a.setAttribute("data-src", path);
+      } else {
+        a.setAttribute("href", path);
+      }
+    });
+  }
+
+  /* A list item that starts with a link to a source file becomes an
+     expandable row: the file is fetched and shown the first time it opens. */
+  function addSourceViewers(root) {
+    root.querySelectorAll("li > a[data-src]:first-child").forEach(function (a) {
+      var li = a.parentNode, path = a.getAttribute("data-src"), repoUrl = a.getAttribute("href");
+      var det = document.createElement("details"), sum = document.createElement("summary");
+      var name = document.createElement("span"), body = document.createElement("div");
+      det.className = "src"; name.className = "src-name"; body.className = "src-body";
+      while (a.firstChild) name.appendChild(a.firstChild);   // the file name toggles the row instead of navigating
+      li.replaceChild(name, a);
+      while (li.firstChild) sum.appendChild(li.firstChild);
+      det.appendChild(sum); det.appendChild(body);
+      li.appendChild(det); li.classList.add("src-item");
+      det.addEventListener("toggle", function () {
+        if (!det.open || det.getAttribute("data-state")) return;
+        det.setAttribute("data-state", "loading");
+        body.innerHTML = '<p class="loading">Loading ' + escapeHtml(path) + "&hellip;</p>";
+        fetch(path, { cache: "no-cache" })
+          .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.text(); })
+          .then(function (text) {
+            var pre = document.createElement("pre"), code = document.createElement("code");
+            code.className = "language-hcl";
+            code.textContent = text.replace(/\s+$/, "");
+            pre.appendChild(code);
+            body.innerHTML = "";
+            body.appendChild(pre);
+            highlight(body);
+            addCopyButtons(body);
+            var p = document.createElement("p");
+            p.className = "src-link";
+            p.innerHTML = '<a href="' + escapeHtml(repoUrl) + '" target="_blank" rel="noopener">Open ' +
+              escapeHtml(path) + " on GitHub</a>";
+            body.appendChild(p);
+            det.setAttribute("data-state", "loaded");
+          })
+          .catch(function (err) {
+            det.removeAttribute("data-state");             // allow another try on the next open
+            body.innerHTML = '<p class="loading">Could not load this file (' + escapeHtml(String(err.message || err)) +
+              '). <a href="' + escapeHtml(repoUrl) + '" target="_blank" rel="noopener">Open it on GitHub</a>.</p>';
+          });
+      });
     });
   }
   function highlight(root) {
@@ -331,6 +413,7 @@
 
   function init() {
     configureMarked();
+    registerHcl();
     tabs.forEach(function (t) {
       t.addEventListener("click", function () { go(t.dataset.p, current.v); });
     });
