@@ -1,0 +1,36 @@
+# Copy to terraform.tfvars and edit. Anything left out keeps its default.
+# Apply the baseline in ../terraform first: this module builds on it.
+
+subscription_id     = "00000000-0000-0000-0000-000000000000"
+location            = "eastus"
+resource_group_name = "rg-perimeter"
+
+# From the baseline. Read them with `terraform output` in ../terraform:
+# vnet_id, app_subnet_id and log_analytics_workspace_id. If you changed the
+# baseline's range, also set app_vnet_cidr to its vnet_cidr output.
+app_vnet_id                = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-perimeter/providers/Microsoft.Network/virtualNetworks/vnet-perimeter"
+app_subnet_id              = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-perimeter/providers/Microsoft.Network/virtualNetworks/vnet-perimeter/subnets/snet-app"
+log_analytics_workspace_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-perimeter/providers/Microsoft.OperationalInsights/workspaces/log-perimeter"
+
+# The public host name. Front Door issues its certificate.
+hostname = "app.example.com"
+
+# The web gateway (section 2). The backend is the private app: its private
+# FQDN or private IP. The listener's certificate is read from Key Vault by a
+# user-assigned identity that holds Key Vault Secrets User on the vault.
+create_application_gateway              = true
+backend_address                         = "10.0.1.10"
+gateway_certificate_key_vault_secret_id = "https://kv-perimeter.vault.azure.net/secrets/app-example-com"
+gateway_identity_id                     = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-perimeter/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-agw"
+
+# The recommended pattern instead: no gateway, Front Door reaches an App
+# Service over Private Link. Remove the four gateway lines above and uncomment
+# these. Approve the private endpoint connection on the app after the apply.
+# create_application_gateway      = false
+# origin_private_link_resource_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-perimeter/providers/Microsoft.Web/sites/app-perimeter"
+# origin_private_link_host_name   = "app-perimeter.azurewebsites.net"
+
+# Uncomment to add Azure Firewall Premium (section 4), about $1,280 a month.
+# The app may then reach these FQDNs over HTTPS and nothing else.
+# create_firewall        = true
+# firewall_allowed_fqdns = ["api.stripe.com", "*.blob.core.windows.net"]

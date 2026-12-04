@@ -8,6 +8,16 @@ output "vnet_id" {
   value       = azurerm_virtual_network.this.id
 }
 
+output "vnet_cidr" {
+  description = "Address space of the VNet. The public-edge module takes it as app_vnet_cidr."
+  value       = var.vnet_cidr
+}
+
+output "app_nsg_name" {
+  description = "Network security group on the app subnet. The public-edge module takes it as app_nsg_name."
+  value       = azurerm_network_security_group.app.name
+}
+
 output "app_subnet_id" {
   description = "Subnet for private workloads."
   value       = azurerm_subnet.app.id

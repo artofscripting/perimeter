@@ -58,6 +58,8 @@ disabled</strong>; only the gateway/Front Door can reach it.</li>
 <blockquote>
 <p><strong>No CLI access?</strong> Every step below has a click-by-click equivalent in
 <a href="#doing-it-by-hand-azure-portal">Doing it by hand (Azure portal)</a>.</p>
+<p><strong>Prefer infrastructure as code?</strong> The same build is a Terraform module: see
+<a href="#build-it-with-terraform">Build it with Terraform</a>.</p>
 </blockquote>
 <hr>
 <h2 id="reference-architecture">Reference architecture</h2>
@@ -578,6 +580,120 @@ then the policy <code>fwpol-edge</code> and the public IP <code>pip-fw</code>.</
 </ol>
 <p>To remove everything, baseline included, delete the resource group
 <code>rg-perimeter</code> instead.</p>
+<hr>
+<h2 id="build-it-with-terraform">Build it with Terraform</h2>
+<p>The same edge as a Terraform module, in <a href="https://github.com/artofscripting/perimeter/tree/main/azure/terraform-edge/"><code>terraform-edge/</code></a>.
+It builds on the <a href="./#build-it-with-terraform">baseline module</a>: apply
+that first, then hand three of its outputs to this one.</p>
+<pre><code class="language-bash">cd azure/terraform
+terraform output vnet_id app_subnet_id log_analytics_workspace_id
+
+cd ../terraform-edge
+cp terraform.tfvars.example terraform.tfvars     # then put your real values in it
+az login
+terraform init
+terraform plan                                    # read it before you apply
+terraform apply
+terraform output custom_domain_validation_token   # the _dnsauth TXT record
+terraform output frontdoor_endpoint_host_name     # the CNAME target for the hostname
+</code></pre>
+<pre><code class="language-hcl"># terraform.tfvars
+subscription_id = &quot;00000000-0000-0000-0000-000000000000&quot;
+location        = &quot;eastus&quot;
+hostname        = &quot;app.example.com&quot;
+
+app_vnet_id                = &quot;&lt;vnet_id from the baseline&gt;&quot;
+app_subnet_id              = &quot;&lt;app_subnet_id from the baseline&gt;&quot;
+log_analytics_workspace_id = &quot;&lt;log_analytics_workspace_id from the baseline&gt;&quot;
+
+# The gateway&#39;s backend, and the listener certificate in Key Vault
+backend_address                         = &quot;10.0.1.10&quot;
+gateway_certificate_key_vault_secret_id = &quot;&lt;secret-id&gt;&quot;
+gateway_identity_id                     = &quot;&lt;user-assigned-identity-id&gt;&quot;
+
+# create_firewall = true   # Azure Firewall Premium, about $1,280 a month
+</code></pre>
+<p>The module has two shapes, and refuses a mixture at plan time:</p>
+<ul>
+<li><strong>Gateway as the origin</strong> (the default): Front Door → Application Gateway →
+the private app. The gateway is always created together with the §5 lock,
+after its subnet&#39;s NSG is in place, so its public IP is never open.</li>
+<li><strong>Private Link origin</strong> (the recommended pattern): set
+<code>create_application_gateway = false</code> and give
+<code>origin_private_link_resource_id</code> and <code>origin_private_link_host_name</code>. Front
+Door reaches the App Service directly; approve the connection on the app
+after the apply.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Part of this guide</th>
+<th>In the module</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>§1 Hub VNet and peering</td>
+<td>Yes. Overlapping ranges are refused at plan time</td>
+</tr>
+<tr>
+<td>§2 Application Gateway and WAF policy</td>
+<td>On by default (<code>create_application_gateway</code>), TLS 1.2 minimum, autoscaling one to two instances</td>
+</tr>
+<tr>
+<td>§2 Listener certificate</td>
+<td>Read from Key Vault. The vault, certificate and identity are yours</td>
+</tr>
+<tr>
+<td>§3 Front Door, WAF, route, custom domain</td>
+<td>Yes, with the rate limit (<code>rate_limit_requests_per_minute</code>)</td>
+</tr>
+<tr>
+<td>§3 Private Link approval, DNS records</td>
+<td>No. They sit on resources this module does not own; two outputs give the DNS values</td>
+</tr>
+<tr>
+<td>§4 Firewall, policy and route table</td>
+<td>Opt-in (<code>create_firewall</code>, <code>firewall_allowed_fqdns</code>)</td>
+</tr>
+<tr>
+<td>§5 Lock the origin to Front Door</td>
+<td>Always, whenever the gateway is built</td>
+</tr>
+<tr>
+<td>Authentication (Easy Auth, Entra)</td>
+<td>No. It is a setting of the app</td>
+</tr>
+<tr>
+<td>Edge logging</td>
+<td>Diagnostic settings for Front Door, the gateway and the firewall. The hub VNet flow log is not included</td>
+</tr>
+</tbody></table>
+<p><strong>Files</strong></p>
+<ul>
+<li><a href="https://github.com/artofscripting/perimeter/blob/main/azure/terraform-edge/versions.tf"><code>versions.tf</code></a>: Terraform and provider versions</li>
+<li><a href="https://github.com/artofscripting/perimeter/blob/main/azure/terraform-edge/variables.tf"><code>variables.tf</code></a>: every input</li>
+<li><a href="https://github.com/artofscripting/perimeter/blob/main/azure/terraform-edge/main.tf"><code>main.tf</code></a>: the hub VNet, peering, Application Gateway and the origin lock</li>
+<li><a href="https://github.com/artofscripting/perimeter/blob/main/azure/terraform-edge/frontdoor.tf"><code>frontdoor.tf</code></a>: Front Door, its WAF policy, route and custom domain</li>
+<li><a href="https://github.com/artofscripting/perimeter/blob/main/azure/terraform-edge/firewall.tf"><code>firewall.tf</code></a>: Azure Firewall, its policy and the egress route table</li>
+<li><a href="https://github.com/artofscripting/perimeter/blob/main/azure/terraform-edge/logging.tf"><code>logging.tf</code></a>: diagnostic settings to the baseline workspace</li>
+<li><a href="https://github.com/artofscripting/perimeter/blob/main/azure/terraform-edge/outputs.tf"><code>outputs.tf</code></a>: IDs, the Front Door ID and the DNS values</li>
+<li><a href="https://github.com/artofscripting/perimeter/blob/main/azure/terraform-edge/terraform.tfvars.example"><code>terraform.tfvars.example</code></a>: a starting point for your values</li>
+</ul>
+<blockquote>
+<p><strong>Check before you apply.</strong> Validated with Terraform 1.13.5 and
+<code>hashicorp/azurerm</code> 5.16.0, and its mocked plan tests pass. It has <strong>not</strong>
+been applied to a live subscription. Run <code>terraform validate</code>, read the plan
+and try it in a sandbox first. If the Key Vault is reachable only over a
+private endpoint, the gateway needs a way to it: link the vault&#39;s private
+DNS zone to <code>vnet-edge</code>, or allow trusted Azure services on the vault. State
+is local unless you add a backend.</p>
+</blockquote>
+<p>Run <code>terraform test</code> with Terraform <strong>1.7+</strong> for
+<a href="https://github.com/artofscripting/perimeter/blob/main/azure/terraform-edge/tests/edge.tftest.hcl"><code>tests/edge.tftest.hcl</code></a>. Mocked plans
+check the WAF modes, that the gateway admits only Front Door and requires its
+ID, the Front Door rate limit and HTTPS redirect, that the firewall is absent
+unless asked for and Premium with IDPS when it is, and that impossible
+combinations are refused. They create nothing and do not prove live behaviour.</p>
 <hr>
 <h2 id="what-it-costs">What it costs</h2>
 <table>
