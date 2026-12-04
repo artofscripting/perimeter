@@ -2,6 +2,9 @@
    Perimeter — static site styles
    ============================================================ */
 :root {
+  /* Tells the browser (and the SVG diagrams, which read it through their own
+     prefers-color-scheme rules) which scheme this page is using. */
+  color-scheme: light dark;
   --bg: #ffffff;
   --surface: #f7f9fc;
   --surface-2: #eef2f7;

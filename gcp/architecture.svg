@@ -1,11 +1,38 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 650" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <!-- Dark-mode palette. The colours are presentation attributes, so these
+       rules re-map them when the embedding page (or the OS) prefers dark. -->
+  <style>
+    @media (prefers-color-scheme: dark) {
+      rect[fill="#FFFFFF"], rect[fill="#EEF2F7"] { fill: #1B2533; }
+      rect[fill="#F8FAFC"], rect[fill="#F5F8FC"] { fill: #131B26; }
+      rect[fill="#FEF2F2"] { fill: #2D1215; }
+      rect[fill="#FEF3C7"] { fill: #33250A; }
+      rect[fill="#334155"] { fill: #475569; }
+      rect[fill="#232F3E"] { fill: #37475A; }
+      rect.bg, circle[fill="#FFFFFF"] { fill: #0D1117; }
+      [stroke="#D5DEEA"], [stroke="#CBD5E1"] { stroke: #334155; }
+      [stroke="#334155"], [stroke="#64748B"] { stroke: #94A3B8; }
+      [stroke="#2F855A"] { stroke: #48BB78; }
+      path[fill="#64748B"] { fill: #94A3B8; }
+      path[fill="#2F855A"] { fill: #48BB78; }
+      text[fill="#1A202C"], g[fill="#1A202C"] { fill: #E6EDF3; }
+      text[fill="#334155"], g[fill="#334155"] { fill: #CBD5E1; }
+      text[fill="#5A6472"] { fill: #9AA7B8; }
+      text[fill="#64748B"] { fill: #94A3B8; }
+      text[fill="#B91C1C"] { fill: #FCA5A5; }
+      text[fill="#92400E"], text[fill="#B45309"] { fill: #FBBF24; }
+      text[fill="#2F855A"] { fill: #68D391; }
+      text[fill="#0B5394"] { fill: #7CC0F5; }
+      text[fill="#174EA6"] { fill: #8AB4F8; }
+    }
+  </style>
   <defs>
     <marker id="gcp-green" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#2F855A"/></marker>
     <marker id="gcp-gray" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#64748B"/></marker>
     <marker id="gcp-red" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#E53E3E"/></marker>
   </defs>
 
-  <rect x="0" y="0" width="1000" height="650" fill="#FFFFFF"/>
+  <rect class="bg" x="0" y="0" width="1000" height="650" fill="#FFFFFF"/>
 
   <text x="40" y="44" font-size="24" font-weight="700" fill="#1A202C">GCP &#8212; Locked-down VPC, access by IP allowlist</text>
   <text x="40" y="70" font-size="14" fill="#5A6472">No bastion &#183; no external IPs &#183; Private Google Access + Private Service Connect</text>
