@@ -1,0 +1,40 @@
+# Copy to terraform.tfvars and edit. Anything left out keeps its default.
+# Apply the baseline module (../terraform) first, with the same project_id and
+# region.
+
+project_id = "perimeter-prod"
+region     = "us-central1"
+
+# From the baseline. These are its defaults: change them only if you changed
+# them there (terraform -chdir=../terraform output shows network_name,
+# subnet_name, subnet_cidr, workload_tag and log_bucket_name).
+network_name    = "net-perimeter"
+subnet_name     = "snet-app"
+subnet_cidr     = "10.0.1.0/24"
+workload_tag    = "perimeter"
+log_bucket_name = "perimeter-logs"
+
+# The app. After the first apply, point this hostname's DNS A record at the
+# load_balancer_ip output: the certificate is issued only once it resolves.
+hostname = "app.example.com"
+image    = "us-docker.pkg.dev/cloudrun/container/hello"
+
+# The WAF enforces from the start. Set to true to only log what the rules
+# would block while you study a new rule, then back to false.
+armor_preview           = false
+rate_limit_count        = 100
+rate_limit_interval_sec = 60
+
+# Uncomment to let the app call approved hosts on the internet (section 4):
+# a firewall policy with these hostnames and a Cloud NAT gateway for the app
+# subnet. Hostname rules need the chargeable Cloud NGFW Standard tier. After
+# the apply, set firewall_policy_enforcement_order = "BEFORE_CLASSIC_FIREWALL"
+# in the baseline module and apply that too, or its deny-all-egress rule
+# answers before this policy can allow anything.
+# create_egress        = true
+# egress_allowed_fqdns = ["api.stripe.com"]
+
+# Uncomment to make visitors sign in through Identity-Aware Proxy. This turns
+# Cloud Run's invoker IAM check back on and turns Cloud CDN off.
+# enable_iap  = true
+# iap_members = ["user:alice@example.com"]

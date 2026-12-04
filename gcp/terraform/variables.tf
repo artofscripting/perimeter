@@ -66,6 +66,17 @@ variable "psc_address" {
   default     = "10.0.0.100"
 }
 
+variable "firewall_policy_enforcement_order" {
+  description = "When a network firewall policy is evaluated: AFTER_CLASSIC_FIREWALL (the default) reads this module's firewall rules first. Set BEFORE_CLASSIC_FIREWALL when the public-edge module's egress policy is in use, or the deny-all-egress rule here answers before that policy can allow anything."
+  type        = string
+  default     = "AFTER_CLASSIC_FIREWALL"
+
+  validation {
+    condition     = contains(["AFTER_CLASSIC_FIREWALL", "BEFORE_CLASSIC_FIREWALL"], var.firewall_policy_enforcement_order)
+    error_message = "Use AFTER_CLASSIC_FIREWALL or BEFORE_CLASSIC_FIREWALL."
+  }
+}
+
 variable "services_range_address" {
   description = "First address of the /16 reserved for Google-managed services such as Cloud SQL."
   type        = string

@@ -59,6 +59,8 @@ restricted to the load balancer, connecting to Cloud SQL over private IP.</li>
 <blockquote>
 <p><strong>No CLI access?</strong> Every step below has a click-by-click equivalent in
 <a href="#doing-it-by-hand-google-cloud-console">Doing it by hand (Google Cloud console)</a>.</p>
+<p><strong>Prefer infrastructure as code?</strong> The same build is a Terraform module: see
+<a href="#build-it-with-terraform">Build it with Terraform</a>.</p>
 </blockquote>
 <hr>
 <h2 id="reference-architecture">Reference architecture</h2>
@@ -299,7 +301,10 @@ run has no public IP and only trusts the load balancer.</p>
 reaches the backend — no app code, no VPN. Users sign in with Google/Workspace
 (or external identities via <strong>Identity Platform</strong>); you grant the
 <em>IAP-secured Web App User</em> role to who may enter.</p>
-<pre><code class="language-bash">gcloud iap web enable --resource-type=backend-services --service=bes-app
+<p>IAP and Cloud CDN cannot both be on for the same backend service; Google does
+not support the two together. Turn the CDN off first.</p>
+<pre><code class="language-bash">gcloud compute backend-services update bes-app --global --no-enable-cdn
+gcloud iap web enable --resource-type=backend-services --service=bes-app
 gcloud iap web add-iam-policy-binding --resource-type=backend-services --service=bes-app \
   --member=&quot;user:alice@example.com&quot; --role=&quot;roles/iap.httpsResourceAccessor&quot;
 
@@ -550,6 +555,109 @@ order back to <strong>After classic firewall rules</strong>. <strong>Cloud NAT</
 <li><strong>Cloud Run</strong> → select <code>perimeter-app</code> → <strong>Delete</strong>. Finally remove the
 <code>app.example.com</code> DNS record.</li>
 </ol>
+<hr>
+<h2 id="build-it-with-terraform">Build it with Terraform</h2>
+<p>The same edge as a Terraform module, in <a href="https://github.com/artofscripting/perimeter/tree/main/gcp/terraform-edge/"><code>terraform-edge/</code></a>.
+It builds on the <a href="./#build-it-with-terraform">baseline module</a>: apply
+that first, in the same project and region.</p>
+<pre><code class="language-bash">cd gcp/terraform-edge
+cp terraform.tfvars.example terraform.tfvars     # then put your real values in it
+gcloud auth application-default login
+terraform init
+terraform plan                                    # read it before you apply
+terraform apply
+terraform output load_balancer_ip                 # point the hostname&#39;s A record here
+</code></pre>
+<pre><code class="language-hcl"># terraform.tfvars
+project_id = &quot;perimeter-prod&quot;
+region     = &quot;us-central1&quot;
+hostname   = &quot;app.example.com&quot;
+image      = &quot;us-docker.pkg.dev/cloudrun/container/hello&quot;
+
+# Only if the app must call hosts on the internet (§4)
+# create_egress        = true
+# egress_allowed_fqdns = [&quot;api.stripe.com&quot;]
+</code></pre>
+<p>The network, subnet, tag and log bucket names default to the baseline&#39;s. If
+you changed them there, copy them from
+<code>terraform -chdir=../terraform output</code>.</p>
+<p>With <code>create_egress = true</code>, also set
+<code>firewall_policy_enforcement_order = &quot;BEFORE_CLASSIC_FIREWALL&quot;</code> in the
+<strong>baseline</strong> module and apply it. The evaluation order is a setting of the
+network, which the baseline owns; until it is changed, the baseline&#39;s
+<code>deny-all-egress</code> rule answers before the new policy can allow anything.</p>
+<table>
+<thead>
+<tr>
+<th>Part of this guide</th>
+<th>In the module</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>§1 Cloud Run backend</td>
+<td>Yes, with a service account of its own and no roles</td>
+</tr>
+<tr>
+<td>§2 Load balancer, CDN, certificate</td>
+<td>Yes, with the TLS policy and the port 80 redirect</td>
+</tr>
+<tr>
+<td>§2 DNS record for the hostname</td>
+<td>No. The zone is yours; the <code>load_balancer_ip</code> output is the address</td>
+</tr>
+<tr>
+<td>§3 Cloud Armor</td>
+<td>Yes. <code>armor_preview = true</code> logs instead of blocking</td>
+</tr>
+<tr>
+<td>§4 Firewall policy and Cloud NAT</td>
+<td>Opt-in (<code>create_egress</code>), with at least one hostname</td>
+</tr>
+<tr>
+<td>§4 Evaluation order of the network</td>
+<td>In the baseline module (<code>firewall_policy_enforcement_order</code>)</td>
+</tr>
+<tr>
+<td>Identity-Aware Proxy</td>
+<td>Opt-in (<code>enable_iap</code>, <code>iap_members</code>). Turns the invoker check on and Cloud CDN off</td>
+</tr>
+<tr>
+<td>Workforce Identity Federation, Identity Platform</td>
+<td>No. Organization-level, and they need your IdP&#39;s secrets</td>
+</tr>
+<tr>
+<td>Edge logging</td>
+<td>Yes: request logs at sample rate 1.0 and a sink to the baseline bucket</td>
+</tr>
+<tr>
+<td>Cloud IDS</td>
+<td>No</td>
+</tr>
+</tbody></table>
+<p><strong>Files</strong></p>
+<ul>
+<li><a href="https://github.com/artofscripting/perimeter/blob/main/gcp/terraform-edge/versions.tf"><code>versions.tf</code></a>: Terraform and provider versions</li>
+<li><a href="https://github.com/artofscripting/perimeter/blob/main/gcp/terraform-edge/variables.tf"><code>variables.tf</code></a>: every input</li>
+<li><a href="https://github.com/artofscripting/perimeter/blob/main/gcp/terraform-edge/main.tf"><code>main.tf</code></a>: the Cloud Run service and the load balancer</li>
+<li><a href="https://github.com/artofscripting/perimeter/blob/main/gcp/terraform-edge/armor.tf"><code>armor.tf</code></a>: the Cloud Armor policy and its rules</li>
+<li><a href="https://github.com/artofscripting/perimeter/blob/main/gcp/terraform-edge/firewall.tf"><code>firewall.tf</code></a>: the egress firewall policy, Cloud Router and Cloud NAT</li>
+<li><a href="https://github.com/artofscripting/perimeter/blob/main/gcp/terraform-edge/iap.tf"><code>iap.tf</code></a>: Identity-Aware Proxy and who may pass it</li>
+<li><a href="https://github.com/artofscripting/perimeter/blob/main/gcp/terraform-edge/logging.tf"><code>logging.tf</code></a>: the sink that keeps edge logs in the baseline bucket</li>
+<li><a href="https://github.com/artofscripting/perimeter/blob/main/gcp/terraform-edge/outputs.tf"><code>outputs.tf</code></a>: the load balancer address and resource names</li>
+<li><a href="https://github.com/artofscripting/perimeter/blob/main/gcp/terraform-edge/terraform.tfvars.example"><code>terraform.tfvars.example</code></a>: a starting point for your values</li>
+</ul>
+<blockquote>
+<p><strong>Check before you apply.</strong> Validated with Terraform 1.13.5 and
+<code>hashicorp/google</code> 8.12.0, and its mocked plan tests pass. It has <strong>not</strong>
+been applied to a live project. Run <code>terraform validate</code>, read the plan and
+try it in a sandbox first. State is local unless you add a backend.</p>
+</blockquote>
+<p>Run <code>terraform test</code> with Terraform <strong>1.11+</strong> for
+<a href="https://github.com/artofscripting/perimeter/blob/main/gcp/terraform-edge/tests/edge.tftest.hcl"><code>tests/edge.tftest.hcl</code></a>. Mocked plans
+check that Cloud Run accepts only the load balancer, that the invoker check
+follows the IAP setting, the TLS policy and redirect, the Cloud Armor rules,
+and that the egress path is absent unless asked for and limited to the app
+subnet when it is. They create nothing and do not prove live behaviour.</p>
 <hr>
 <h2 id="what-it-costs">What it costs</h2>
 <table>

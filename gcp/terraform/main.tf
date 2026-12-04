@@ -12,6 +12,10 @@ resource "google_compute_network" "this" {
   name                    = "net-${var.name}"
   auto_create_subnetworks = false
   routing_mode            = "REGIONAL"
+
+  # Whether a network firewall policy is read before or after the rules below.
+  # The public-edge module needs it before: see var.firewall_policy_enforcement_order.
+  network_firewall_policy_enforcement_order = var.firewall_policy_enforcement_order
 }
 
 resource "google_compute_subnetwork" "app" {

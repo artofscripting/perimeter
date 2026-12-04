@@ -13,6 +13,16 @@ output "subnet_id" {
   value       = google_compute_subnetwork.app.id
 }
 
+output "subnet_name" {
+  description = "Name of the subnet for private workloads. The public-edge module takes it as subnet_name."
+  value       = google_compute_subnetwork.app.name
+}
+
+output "subnet_cidr" {
+  description = "Range of that subnet. The public-edge module takes it as subnet_cidr."
+  value       = google_compute_subnetwork.app.ip_cidr_range
+}
+
 output "workload_tag" {
   description = "Put this network tag on a VM so the allowlist rule applies to it."
   value       = var.workload_tag
@@ -51,6 +61,11 @@ output "ubuntu_private_ip" {
 output "log_bucket_id" {
   description = "Regional Cloud Logging bucket holding audit, VPC flow, firewall, DNS query and Ubuntu VM logs."
   value       = google_logging_project_bucket_config.this.id
+}
+
+output "log_bucket_name" {
+  description = "Short name of that bucket. The public-edge module takes it as log_bucket_name."
+  value       = google_logging_project_bucket_config.this.bucket_id
 }
 
 output "log_sink_name" {

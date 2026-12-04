@@ -890,6 +890,7 @@ together. An empty list or a `/0` entry is refused at plan time.
 | §1 VPC and subnet                          | Yes                                                                   |
 | §2 Allowlist and firewall                  | Yes. Default-deny both ways, and one rule trusts the allowlist         |
 | §2 Hierarchical firewall policy            | No. It is an organization-level object                                 |
+| §2 Firewall policy evaluation order        | `firewall_policy_enforcement_order`. Change it only for the [public-edge module](public-edge.md#build-it-with-terraform) |
 | §3 Restricted VIP, Private Service Connect | Yes                                                                   |
 | §3 Managed-service peering and Cloud SQL   | The peering always; the database is opt-in (`create_database`)         |
 | §4 Access level and service perimeter      | Opt-in (`access_policy_id`). Apply from an allowlisted address         |
