@@ -553,6 +553,28 @@ allowlist = [
 
 ---
 
+## What it costs
+
+| Component                                                    | List price                                             | About per month |
+| ------------------------------------------------------------ | ------------------------------------------------------ | --------------- |
+| VPC, subnet, firewall rules, routes, Private Google Access   | No charge                                              | $0              |
+| Private Service Connect endpoint for Google APIs             | $0.01/hour, no data charge                             | $7.30           |
+| Cloud DNS private zone, each                                 | $0.20/month + $0.40 per million queries                | $0.20           |
+| HA VPN                                                       | $0.05 per tunnel-hour, two tunnels                     | $73             |
+| VPC Service Controls                                         | No separate charge                                     | $0              |
+| Cloud SQL                                                    | Per vCPU, per GB of memory and per GB of storage       | See the calculator |
+| Cloud NAT, only if you add internet egress                   | $0.045/GiB plus an hourly charge per VM that uses it   | By usage        |
+
+The fixed cost of this baseline is under $10 a month: the endpoint and the two
+DNS zones. A VPN and the database are what add to it.
+
+> List prices in US dollars for us-central1 (Iowa), checked in December 2026 and
+> shown at 730 hours a month. Data transfer, storage and compute come on top.
+> Prices change and differ by region, so confirm with the
+> [Google Cloud pricing calculator](https://cloud.google.com/products/calculator) before you budget.
+
+---
+
 ## If you get locked out
 
 An allowlist with no bastion has one predictable failure. The address you

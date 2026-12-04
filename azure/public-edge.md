@@ -345,6 +345,31 @@ To remove everything, baseline included, delete the resource group
 
 ---
 
+## What it costs
+
+| Component                                   | List price                                                    | About per month |
+| ------------------------------------------- | ------------------------------------------------------------- | --------------- |
+| Front Door Premium                          | $330/month + $0.015 per 10,000 requests + data transfer        | $330            |
+| Front Door Standard                         | $35/month + $0.009 per 10,000 requests + data transfer         | $35             |
+| Application Gateway WAF v2                  | $0.36/hour + $0.0144 per capacity unit-hour                    | $262.80         |
+| Azure Firewall Premium                      | $1.75/hour + $0.016/GB                                         | $1,277.50       |
+| Azure Firewall Standard                     | $1.25/hour + $0.016/GB                                         | $912.50         |
+| Standard public IP, each                    | $0.005/hour                                                    | $3.65           |
+
+Built exactly as in §1 to §4, with Front Door Premium, Application Gateway
+WAF v2 and Azure Firewall Premium all running, the edge is about $1,880 a month
+before traffic. The recommended pattern needs only Front Door Premium in front
+of a private App Service, about $330 plus the app, which is why this guide
+treats the other two as optional. Front Door Standard is cheaper but cannot
+reach a private origin over Private Link and has no managed WAF rule sets.
+
+> List prices in US dollars for East US, checked in December 2026 and
+> shown at 730 hours a month. Data transfer, storage and compute come on top.
+> Prices change and differ by region, so confirm with the
+> [Azure pricing calculator](https://azure.microsoft.com/pricing/calculator/) before you budget.
+
+---
+
 ## Checklist
 
 - [ ] Hub/edge VNet CIDR doesn't overlap the app VNet; peering is established both ways.

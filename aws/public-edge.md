@@ -505,6 +505,31 @@ All of the above can be built in the console. Set your **Region** first.
 
 ---
 
+## What it costs
+
+| Component                           | List price                                                                 | About per month |
+| ----------------------------------- | -------------------------------------------------------------------------- | --------------- |
+| CloudFront, pay as you go           | First 1 TB and 10 million requests free, then $0.085/GB and $0.01 per 10,000 HTTPS requests | From $0 |
+| CloudFront, flat-rate plan          | Free $0, Pro $15, Business $200, Premium $1,000 per distribution. WAF and DDoS protection included, no overage | $0 to $1,000 |
+| AWS WAF web ACL, pay as you go      | $5 + $1 per rule + $0.60 per million requests                               | $9 with the four rules in §4 |
+| Application Load Balancer           | $0.0225/hour + $0.008 per LCU-hour                                          | $16.43          |
+| NAT gateway                         | $0.045/hour + $0.045/GB                                                     | $32.85          |
+| Network Firewall endpoint, per AZ   | $0.395/hour + $0.065/GB                                                     | $288.35         |
+| Fargate task, 0.5 vCPU and 1 GB     | $0.04048 per vCPU-hour + $0.004445 per GB-hour                              | $18.02          |
+| VPC peering                         | No hourly charge                                                            | $0              |
+
+Network Firewall is the expensive piece. With it, the edge is about $314 a
+month before traffic and compute; a NAT gateway associated with the firewall
+has its own hourly and processing charges waived. Without it (the simpler
+alternative in §5), the load balancer, NAT gateway and WAF come to about $58.
+
+> List prices in US dollars for US East (N. Virginia), checked in December 2026 and
+> shown at 730 hours a month. Data transfer, storage and compute come on top.
+> Prices change and differ by region, so confirm with the
+> [AWS Pricing Calculator](https://calculator.aws/) before you budget.
+
+---
+
 ## Checklist
 
 - [ ] Edge VPC CIDR does **not** overlap the app VPC; peering routes exist both ways.

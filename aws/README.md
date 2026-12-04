@@ -603,6 +603,32 @@ allowlist = [
 
 ---
 
+## What it costs
+
+The network itself is free: the VPC, subnets, route tables, security groups,
+the prefix list and the S3 and DynamoDB gateway endpoints carry no charge. What
+you pay for is each private door you open.
+
+| Component                                | List price                    | About per month |
+| ---------------------------------------- | ----------------------------- | --------------- |
+| Interface endpoint, each, per AZ         | $0.01/hour + $0.01/GB         | $7.30           |
+| The ten interface endpoints in §5        | Ten of the above              | $73             |
+| Site-to-Site VPN connection              | $0.05/hour                    | $36.50          |
+| RDS `db.t3.micro` PostgreSQL with 20 GB  | $0.018/hour + $0.115/GB-month | $15.44          |
+| Secrets Manager secret (the DB password) | $0.40/month                   | $0.40           |
+
+Built as written, the baseline is about $125 a month before traffic and
+compute, and the interface endpoints are most of that. Create only the
+endpoints your workloads actually call: each one you leave out saves $7.30 a
+month, and each extra AZ you place them in adds the same again.
+
+> List prices in US dollars for US East (N. Virginia), checked in December 2026 and
+> shown at 730 hours a month. Data transfer, storage and compute come on top.
+> Prices change and differ by region, so confirm with the
+> [AWS Pricing Calculator](https://calculator.aws/) before you budget.
+
+---
+
 ## If you get locked out
 
 An allowlist with no bastion has one predictable failure. The address you

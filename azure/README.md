@@ -535,6 +535,32 @@ allowlist = [
 
 ---
 
+## What it costs
+
+The network itself is free: the VNet, subnets, NSGs, the IP Group and Azure
+Policy carry no charge. What you pay for is each private door you open, and the
+gateway that gets you in.
+
+| Component                              | List price                                        | About per month |
+| -------------------------------------- | ------------------------------------------------- | --------------- |
+| Private endpoint, each                 | $0.01/hour + $0.01/GB each way                    | $7.30           |
+| Private DNS zone, each                 | $0.50/month + $0.40 per million queries           | $0.50           |
+| VPN gateway `VpnGw1AZ`                 | $0.21/hour                                        | $153.30         |
+| Azure Firewall Basic (optional, §4)    | $0.395/hour + $0.065/GB                           | $288.35         |
+| Azure Firewall Standard (optional, §4) | $1.25/hour + $0.016/GB                            | $912.50         |
+| Conditional Access (§6)                | Needs Microsoft Entra ID P1, licensed per user    | Per user        |
+
+The storage and SQL endpoints with their two DNS zones come to about $16 a
+month. The VPN gateway is the main fixed cost, and Azure Firewall, if you add
+it, outweighs everything else in the baseline.
+
+> List prices in US dollars for East US, checked in December 2026 and
+> shown at 730 hours a month. Data transfer, storage and compute come on top.
+> Prices change and differ by region, so confirm with the
+> [Azure pricing calculator](https://azure.microsoft.com/pricing/calculator/) before you budget.
+
+---
+
 ## If you get locked out
 
 An allowlist with no bastion has one predictable failure. The address you

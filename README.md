@@ -93,8 +93,9 @@ Each baseline also ships as a **Terraform module** (`aws/terraform`,
 Each guide is self-contained: reference architecture, copy-pasteable CLI **and a
 full click-by-click console/portal walkthrough** for when CLI isn't an option,
 private DNS setup, policy guardrails that forbid public exposure, a verification
-section you run from both an allowlisted and a non-allowlisted source, and a
-teardown.
+section you run from both an allowlisted and a non-allowlisted source, a
+teardown, what it costs to run, and how to get back in if the allowlist locks
+you out.
 
 > Replace the placeholder ranges (`203.0.113.0/24`, `198.51.100.7/32`,
 > `192.0.2.10/32`) with your real office/VPN/admin CIDRs before applying

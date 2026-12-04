@@ -341,6 +341,27 @@ address.
 
 ---
 
+## What it costs
+
+| Component                                   | List price                                                              | About per month |
+| ------------------------------------------- | ----------------------------------------------------------------------- | --------------- |
+| Global external Application Load Balancer   | $0.025/hour for the first five forwarding rules + $0.008/GiB each way    | $18.25          |
+| Cloud Armor Standard                        | $5 per policy + $1 per rule + $0.75 per million requests                 | $7 with the two rules in §3 |
+| Cloud Run and Cloud CDN                     | By usage. Cloud Run scales to zero                                       | By usage        |
+| Cloud NGFW Standard, for the FQDN rule in §4 | By the amount of traffic it evaluates                                   | By usage        |
+| Cloud IDS endpoint (optional)               | $1.50/hour + $0.07/GB                                                    | $1,095          |
+
+The load balancer and Cloud Armor are about $25 a month before traffic, and a
+Cloud Run backend costs nothing while idle. Cloud IDS is the one large fixed
+cost, and it is optional.
+
+> List prices in US dollars for us-central1 (Iowa), checked in December 2026 and
+> shown at 730 hours a month. Data transfer, storage and compute come on top.
+> Prices change and differ by region, so confirm with the
+> [Google Cloud pricing calculator](https://cloud.google.com/products/calculator) before you budget.
+
+---
+
 ## Checklist
 
 - [ ] Backend (Cloud Run/GKE/MIG) ingress is restricted to the load balancer; no public `run.app`/node access.
