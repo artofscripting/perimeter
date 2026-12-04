@@ -53,7 +53,8 @@ function text(x, y, value, { size = 12, weight, color, anchor, family, spacing, 
 
 // Node height for a title, `lines` detail rows and an optional tag/note row.
 export const nodeHeight = (lines, footer) => 66 + 18 * Math.max(lines - 1, 0) + (footer ? 22 : 0);
-export const allowlistHeight = (rows, footers) => 104 + rows * 42 + (footers - 1) * 18;
+const ROW_STEP = 48;   // each allowlist row: the network's name over its range
+export const allowlistHeight = (rows, footers) => 104 + rows * ROW_STEP + (footers - 1) * 18;
 
 function roundedPath(points, radius = 10) {
   let d = `M${points[0][0]},${points[0][1]}`;
@@ -128,13 +129,13 @@ export function render(spec, theme) {
         let body = text(x + 20, y + 32, item.heading, { size: 13, weight: 700, color: accentText, spacing: 1.2 });
         body += text(x + 20, y + 51, item.sub, { size: 11.5, color: c.muted });
         item.rows.forEach(([key, value, field], i) => {
-          const ry = y + 64 + i * 42;
-          body += `<rect x="${x + 16}" y="${ry}" width="${w - 32}" height="34" rx="8" fill="${c.row}" stroke="${c.cardStroke}"/>`;
-          body += text(x + 30, ry + 22, [[key, field && `${field}-label`]], { size: 12.5, weight: 600, color: c.text, max: 52 });
-          body += text(x + 86, ry + 22, [[value, field]], { size: 12.5, color: c.text, family: mono, max: w - 114 });
+          const ry = y + 64 + i * ROW_STEP;
+          body += `<rect x="${x + 16}" y="${ry}" width="${w - 32}" height="${ROW_STEP - 6}" rx="8" fill="${c.row}" stroke="${c.cardStroke}"/>`;
+          body += text(x + 28, ry + 17, [[key, field && `${field}-label`]], { size: 11.5, weight: 600, color: c.muted, max: w - 56 });
+          body += text(x + 28, ry + 34, [[value, field]], { size: 12.5, color: c.text, family: mono, max: w - 56 });
         });
         item.footer.forEach((line, i) => {
-          body += text(x + 20, y + 64 + item.rows.length * 42 + 20 + i * 18, line, { size: 12, weight: 600, color: accentText });
+          body += text(x + 20, y + 64 + item.rows.length * ROW_STEP + 20 + i * 18, line, { size: 12, weight: 600, color: accentText });
         });
         out.push(card(x, y, w, h, body, { stroke: accent, width: 2 }));
         break;

@@ -214,15 +214,18 @@
      for its box (data-max) is squeezed to fit. On any failure the generated
      image stays as it is. */
   var diagramSources = {};
-  /* The diagrams have three network rows (cidr1..cidr3, each with a -label).
-     A shorter list leaves rows unused; a longer one counts the rest on the
-     third row. */
+  /* The diagrams have three network rows (cidr1..cidr3, each with a -label for
+     its name). A shorter list leaves rows unused; a longer one counts the rest
+     on the third row. */
   function diagramValue(field) {
     var m = /^cidr([1-3])(-label)?$/.exec(field);
     if (!m) return values[field];
-    var list = values.cidrs, i = Number(m[1]) - 1;
+    var list = values.cidrs, names = values.netNames || [], i = Number(m[1]) - 1;
+    if (m[2]) {
+      if (list && i >= list.length) return "\u2014";
+      return names[i] || (list && list[i] !== NETS.examples[i] ? "Network " + (i + 1) : NETS.labels[i]);
+    }
     if (!list) return null;
-    if (m[2]) return i < list.length ? "Net " + (i + 1) : "\u2014";
     if (i >= list.length) return "not used";
     return i === 2 && list.length > 3 ? list[2] + " +" + (list.length - 3) + " more" : list[i];
   }
@@ -438,6 +441,17 @@
     if (bits < 16) notes.push("That is a wide range: " + Math.pow(2, 32 - bits).toLocaleString("en-US") + " addresses.");
     return { value: value, note: notes.join(" ") };
   }
+  /* A network's name goes into descriptions and comments, often inside double
+     quotes in a shell or HCL string, so it is kept to characters that are safe
+     there: no quotes, $, backticks or backslashes. */
+  function checkName(raw) {
+    var v = raw.replace(/\s+/g, " ").trim();
+    if (!v) return { value: "" };
+    if (v.length > 32) return { error: "Keep the name to 32 characters." };
+    if (!/^[\p{L}\p{N}][\p{L}\p{N} ._,:()\/&+@-]*$/u.test(v))
+      return { error: "Use letters, digits, spaces and . _ , : ( ) / & + @ - only, starting with a letter or digit." };
+    return { value: v };
+  }
   function checkPattern(re, message) {
     return function (raw) { return re.test(raw) ? { value: raw } : { error: message }; };
   }
@@ -484,6 +498,18 @@
     });
     return out.join() === NETS.examples.join() ? [] : out;
   }
+  /* Names line up with the networks (the reader's, or the examples); "" means
+     unnamed. A list with no name is dropped, and so are the guides' own names
+     on the guides' own ranges. */
+  function cleanNames(names, count, mine) {
+    if (!Array.isArray(names)) return [];
+    var out = [];
+    for (var i = 0; i < count; i++) {
+      var r = typeof names[i] === "string" ? checkName(names[i]) : { value: "" };
+      out.push(r.value || "");
+    }
+    return out.some(function (n, i) { return n && (mine || n !== NETS.labels[i]); }) ? out : [];
+  }
   function loadValues() {
     var out = {}, raw = {};
     try { raw = JSON.parse(localStorage.getItem(STORE_KEY) || "{}") || {}; } catch (e) { raw = {}; }
@@ -491,6 +517,8 @@
       : (raw.cidr1 || raw.cidr2 || raw.cidr3) ? NETS.examples.map(function (ex, i) { return raw["cidr" + (i + 1)] || ex; }) : [];
     nets = cleanNetworks(nets);
     if (nets.length) out.cidrs = nets;
+    var names = cleanNames(raw.netNames, (out.cidrs || NETS.examples).length, !!out.cidrs);
+    if (names.length) out.netNames = names;
     FIELDS.forEach(function (f) {
       if (f.list || typeof raw[f.key] !== "string" || !raw[f.key]) return;
       var r = f.check(raw[f.key]);
@@ -499,7 +527,10 @@
     return out;
   }
   function valueCount() {
-    return Object.keys(values).reduce(function (n, k) { return n + (Array.isArray(values[k]) ? values[k].length : 1); }, 0);
+    return Object.keys(values).reduce(function (n, k) {
+      if (k === "netNames") return n + values[k].filter(Boolean).length;
+      return n + (Array.isArray(values[k]) ? values[k].length : 1);
+    }, 0);
   }
   function saveValues() {
     try {
@@ -527,17 +558,25 @@
      reader's list replaces it, however long: the first line is the pattern for
      the first network, the last line for the last, the middle line for the
      rest. Anywhere else, example n becomes network n, and an example with no
-     network of the reader's to stand for stays as it is. */
-  function applyNetworks(text, list, open) {
-    function put(v) { return open + v + MARK_END; }
+     network of the reader's to stand for stays as it is. On those lines each
+     network is labelled with the reader's name for it; an unnamed one keeps
+     the guide's name only while it is still the guide's range. */
+  var NAME_MARK = function () { return String.fromCharCode(MARK_BASE + FIELDS.length); };
+  function applyNetworks(text, open) {
+    var mine = values.cidrs, list = mine || NETS.examples, names = values.netNames || [];
+    function put(v) { return mine ? open + v + MARK_END : v; }
     text = text.replace(NET_LINES, function (m, p0, s0, p1, s1, p2, s2) {
       var t = [[p0, s0], [p1, s1], [p2, s2]];
       return list.map(function (v, j) {
         var k = j === list.length - 1 ? 2 : Math.min(j, 1);
-        var fix = function (s) { return k === j ? s : s.replace(NET_LABELS, "Known network " + (j + 1)); };
+        var fix = function (s) {
+          if (names[j]) return s.replace(NET_LABELS, NAME_MARK() + names[j] + MARK_END);
+          return s.replace(NET_LABELS, v === NETS.examples[j] ? NETS.labels[j] : "Known network " + (j + 1));
+        };
         return fix(t[k][0]) + put(v) + fix(t[k][1]);
       }).join("\n");
     });
+    if (!mine) return text;
     NET_SEQ.lastIndex = 0;
     text = text.replace(NET_SEQ, function (m, pre, sep) { return pre + list.map(put).join(sep); });
     NET_ONE.forEach(function (re, i) {
@@ -549,7 +588,7 @@
   }
 
   function applyValues(root) {
-    var active = FIELDS.filter(function (f) { return values[f.key]; });
+    var active = FIELDS.filter(function (f) { return values[f.key] || (f.list && values[f.names]); });
     if (!active.length) return;
     root.querySelectorAll("code").forEach(function (code) {
       if (code.closest("details:not(.src)")) return;
@@ -560,7 +599,7 @@
         var before = t.nodeValue, text = before;
         active.forEach(function (f) {
           var open = String.fromCharCode(MARK_BASE + FIELDS.indexOf(f));
-          if (f.list) { text = applyNetworks(text, values[f.key], open); return; }
+          if (f.list) { text = applyNetworks(text, open); return; }
           var put = open + values[f.key] + MARK_END;
           if (f.exact && inline && text === f.example) { text = put; return; }
           f.rules.forEach(function (re) {
@@ -583,11 +622,13 @@
       var frag = document.createDocumentFragment();
       parts.forEach(function (part) {
         var m = /^([\uE000-\uE0FE])([^\uE000-\uE0FF]*)\uE0FF$/.exec(part);
-        var f = m ? FIELDS[m[1].charCodeAt(0) - MARK_BASE] : null;
-        if (f) {
+        var at = m ? m[1].charCodeAt(0) - MARK_BASE : -1;
+        var f = FIELDS[at] || null;
+        if (f || at === FIELDS.length) {
           var span = document.createElement("span");
           span.className = "val";
-          span.title = f.list ? "One of your known networks. The guide's examples are " + f.examples.join(", ")
+          span.title = !f ? "Your name for this network. The guide's examples are " + NETS.labels.join(", ")
+            : f.list ? "One of your known networks. The guide's examples are " + f.examples.join(", ")
             : "Your value. The guide's example is " + f.example;
           span.textContent = m[2];
           frag.appendChild(span);
@@ -656,14 +697,15 @@
       if (f.list) {
         var hint = document.createElement("p");
         hint.className = "hint"; hint.id = "val-nets-hint";
-        hint.textContent = "One row per network you trust: an IP address or a CIDR range. Add network adds a row; " +
+        hint.textContent = "One row per network you trust: a name, then an IP address or a CIDR range. The name is optional; " +
+          "it labels the network in the diagrams and in the allowlist descriptions and comments. Add network adds a row; " +
           "\u00d7 removes one, and at least one must stay. The guides' three example ranges are replaced by your list, " +
           "however many entries it has.";
         netBox = document.createElement("div"); netBox.className = "nets";
         addBtn = document.createElement("button");
         addBtn.type = "button"; addBtn.className = "btn small add-net"; addBtn.id = "values-add-net";
         addBtn.textContent = "+ Add network";
-        addBtn.addEventListener("click", function () { addNet("").input.focus(); });
+        addBtn.addEventListener("click", function () { addNet("", "").nameInput.focus(); });
         set.appendChild(hint); set.appendChild(netBox); set.appendChild(addBtn);
         return;
       }
@@ -674,12 +716,14 @@
       entry.input.addEventListener("input", function () { judge(entry); });
     });
 
-    function addNet(value) {
+    function addNet(value, name) {
       var entry = makeRow("", "", "");
-      var remove = document.createElement("button");
+      var remove = document.createElement("button"), nameInput = document.createElement("input");
       remove.type = "button"; remove.className = "x net-remove"; remove.textContent = "\u00d7";
-      entry.row.classList.add("net"); entry.row.insertBefore(remove, entry.msg);
-      entry.remove = remove; entry.f = NETS; entry.input.value = value;
+      nameInput.type = "text"; nameInput.className = "net-name"; nameInput.autocomplete = "off"; nameInput.maxLength = 40;
+      entry.row.classList.add("net"); entry.row.insertBefore(nameInput, entry.input); entry.row.insertBefore(remove, entry.msg);
+      entry.remove = remove; entry.nameInput = nameInput; entry.f = NETS; entry.input.value = value; nameInput.value = name;
+      nameInput.addEventListener("input", judgeNets);
       remove.addEventListener("click", function () {
         var at = nets.indexOf(entry);
         if (nets.length < 2 || at < 0) return;
@@ -698,6 +742,11 @@
         entry.input.setAttribute("aria-describedby", entry.msg.id + " val-nets-hint");
         entry.label.textContent = "Network " + (i + 1);
         entry.input.placeholder = NETS.examples[i] || "10.20.0.0/16";
+        entry.input.setAttribute("aria-label", "Network " + (i + 1) + " IP or CIDR");
+        entry.nameInput.id = id + "-name"; entry.nameInput.name = id + "-name";
+        entry.nameInput.placeholder = NETS.labels[i] || "Branch office";
+        entry.nameInput.setAttribute("aria-label", "Network " + (i + 1) + " name (optional)");
+        entry.nameInput.setAttribute("aria-describedby", entry.msg.id + " val-nets-hint");
         entry.remove.setAttribute("aria-label", "Remove network " + (i + 1));
         entry.remove.disabled = nets.length < 2;
       });
@@ -719,27 +768,33 @@
       showResult(entry, null, r.note);
       return r.value === entry.f.example ? "" : r.value;
     }
-    /* returns the list to store ([] for the examples), or null when a row is invalid */
+    /* returns { list, names } to store (list [] for the examples, names [] for
+       none of the reader's own), or null when a row is invalid. A row without a
+       range is skipped, name and all. */
     function judgeNets() {
-      var list = [], bad = false;
+      var list = [], names = [], bad = false;
       nets.forEach(function (entry) {
-        var raw = entry.input.value.trim();
+        var raw = entry.input.value.trim(), n = checkName(entry.nameInput.value);
         showResult(entry);
+        entry.nameInput.removeAttribute("aria-invalid");
+        if (n.error) { showResult(entry, n.error); entry.input.removeAttribute("aria-invalid"); entry.nameInput.setAttribute("aria-invalid", "true"); bad = true; return; }
         if (!raw) return;
         var r = checkCidr(raw);
         if (r.error) { showResult(entry, r.error); bad = true; return; }
         if (list.indexOf(r.value) >= 0) { showResult(entry, r.value + " is already in the list."); bad = true; return; }
         showResult(entry, null, r.note);
-        list.push(r.value);
+        list.push(r.value); names.push(n.value);
       });
       if (bad) return null;
-      return list.join() === NETS.examples.join() ? [] : list;
+      var mine = list.join() !== NETS.examples.join();
+      return { list: mine ? list : [], names: cleanNames(names, names.length, mine) };
     }
     function fill() {
       rows.forEach(function (entry) { entry.input.value = values[entry.f.key] || ""; judge(entry); });
       nets.slice().forEach(function (entry) { entry.row.remove(); });
       nets = [];
-      (values.cidrs || NETS.examples).forEach(function (v) { addNet(v); });
+      var names = values.netNames || (values.cidrs ? [] : NETS.labels);
+      (values.cidrs || NETS.examples).forEach(function (v, i) { addNet(v, names[i] || ""); });
       judgeNets();
     }
     function openDialog() { fill(); dialog.showModal(); }
@@ -748,9 +803,14 @@
     form.addEventListener("submit", function (e) {
       e.preventDefault();
       var next = {}, firstBad = null;
-      var list = judgeNets();
-      if (list === null) firstBad = nets.filter(function (entry) { return entry.row.classList.contains("bad"); })[0].input;
-      else if (list.length) next.cidrs = list;
+      var judged = judgeNets();
+      if (judged === null) {
+        var badRow = nets.filter(function (entry) { return entry.row.classList.contains("bad"); })[0];
+        firstBad = badRow.nameInput.getAttribute("aria-invalid") ? badRow.nameInput : badRow.input;
+      } else {
+        if (judged.list.length) next.cidrs = judged.list;
+        if (judged.names.length) next.netNames = judged.names;
+      }
       rows.forEach(function (entry) {
         var v = judge(entry);
         if (v === null) { firstBad = firstBad || entry.input; return; }

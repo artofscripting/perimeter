@@ -197,7 +197,7 @@ test("site diagrams preserve themes, print, mobile, values, search and error fal
     assert(!/203\.0\.113\.0\/24|192\.0\.2\.10\/32/.test(five.code.replace(/ALLOWLIST="[^"]*203\.0\.113\.64[^"]*"/, "")), "no example ranges left");
     await page.waitForFunction(() => [...document.querySelectorAll("#doc figure.diagram img")].every((image) => image.src.startsWith("data:") && image.complete));
     const fiveSvg = await page.$eval("#doc figure.diagram img", (image) => decodeURIComponent(image.src.split(",")[1]));
-    assert(fiveSvg.includes("10.3.0.0/16 +2 more") && fiveSvg.includes("Net 1"), "diagram counts the extra networks");
+    assert(fiveSvg.includes("10.3.0.0/16 +2 more") && fiveSvg.includes("Network 1"), "diagram counts the extra networks");
 
     await page.evaluate(() => localStorage.setItem("perimeter.values.v1", JSON.stringify({ cidrs: ["10.9.0.0/16"] })));
     await page.goto(base + "#azure", { waitUntil: "networkidle0" });
@@ -217,9 +217,23 @@ test("site diagrams preserve themes, print, mobile, values, search and error fal
     await page.type("#val-net-2", "198.51.100.20");
     await page.click("#values-add-net");
     await page.type("#val-net-3", "192.0.2.0/24");
+    await page.type("#val-net-3-name", 'Lab "west"');
+    assert(await page.$eval("#val-net-3-msg", (m) => m.textContent.includes("letters, digits")), "unsafe names are refused");
+    await page.click("#val-net-3-name", { clickCount: 3 });
+    await page.type("#val-net-3-name", "Lab (west)");
     await page.click('.net-remove[aria-label="Remove network 1"]');
     await page.click('#values-form button[type="submit"]');
-    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("perimeter.values.v1")).cidrs), ["198.51.100.20/32", "192.0.2.0/24"]);
+    const stored = await page.evaluate(() => JSON.parse(localStorage.getItem("perimeter.values.v1")));
+    assert.deepEqual(stored.cidrs, ["198.51.100.20/32", "192.0.2.0/24"]);
+    assert.deepEqual(stored.netNames, ["", "Lab (west)"]);
+    const named = await page.$eval("#doc", (doc) => [...doc.querySelectorAll("pre code")].filter((c) => !c.closest("details")).map((c) => c.textContent).join("\n"));
+    assert(/"192\.0\.2\.0\/24",\s+# Lab \(west\)\n/.test(named), "the name replaces the example's comment");
+    await page.waitForFunction(() => [...document.querySelectorAll("#doc figure.diagram img")].every((image) => image.src.startsWith("data:") && image.complete));
+    const namedSvg = await page.$eval("#doc figure.diagram img", (image) => decodeURIComponent(image.src.split(",")[1]));
+    assert(namedSvg.includes("Lab (west)") && namedSvg.includes("Network 1"), "diagram shows network names");
+    await page.click("#values-open");
+    assert.equal(await page.$eval("#val-net-2-name", (input) => input.value), "Lab (west)", "names come back into the dialog");
+    await page.click("#values-close");
 
     await page.evaluate(() => localStorage.removeItem("perimeter.values.v1"));
     await page.reload({ waitUntil: "networkidle0" });

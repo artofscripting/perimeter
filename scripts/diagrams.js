@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { allowlistHeight, nodeHeight } from "./diagram-kit.js";
 
-const knownNetworks = [["HQ", "203.0.113.0/24", "cidr1"], ["VPN", "198.51.100.7/32", "cidr2"], ["Admin", "192.0.2.10/32", "cidr3"]];
+const knownNetworks = [["HQ office", "203.0.113.0/24", "cidr1"], ["Corp VPN egress", "198.51.100.7/32", "cidr2"], ["On-call admin", "192.0.2.10/32", "cidr3"]];
 
 // The private baseline of each cloud. The public-edge diagrams draw the same
 // parts inside their private network, because the edge is built on top of it.

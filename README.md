@@ -50,6 +50,9 @@ guides at once and takes you to the matching section.
 hostname once and rewrites every command with them, marking each place it
 changed. Known networks are a list of **one or more** IPs or CIDRs: **Add
 network** appends a row, the **×** beside a row removes it (at least one stays).
+Each row can also take a **name** (such as "Branch office"). The name labels that
+network in the diagrams and replaces the guides' example names ("HQ office",
+"Corp VPN egress", "On-call admin") in the allowlist descriptions and comments.
 The first three entries replace the guides' three example ranges; extra entries
 are added to the lists and repeated lines that hold those ranges. They are stored in your browser only and never leave it. Each guide's
 checklist is tickable too, with its progress saved the same way. **Print / PDF**

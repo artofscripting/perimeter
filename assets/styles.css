@@ -266,7 +266,9 @@ dialog.values .msg { grid-column: 2; margin: 4px 0 0; min-height: 0; font-size: 
 dialog.values .field.bad input { border-color: var(--danger); }
 dialog.values .field.bad .msg { color: var(--danger); }
 dialog.values .hint { margin: 6px 0 2px; font-size: .84rem; color: var(--muted); }
-dialog.values .field.net { grid-template-columns: 150px 1fr auto; }
+dialog.values .field.net { grid-template-columns: 84px minmax(0, 1fr) minmax(0, 1.15fr) auto; }
+dialog.values .field.net .msg { grid-column: 2 / -1; }
+dialog.values input.net-name { font-family: inherit; }
 dialog.values .net-remove { width: 34px; height: 34px; border: 1px solid var(--border); border-radius: 8px; font-size: 1.3rem; }
 dialog.values .net-remove:hover:not(:disabled) { color: var(--danger); border-color: var(--danger); }
 dialog.values .net-remove:disabled { opacity: .35; cursor: not-allowed; }
@@ -279,9 +281,9 @@ dialog.values footer { display: flex; justify-content: flex-end; gap: 10px; flex
 .btn.primary { color: var(--bg); background: var(--heading); border-color: var(--heading); }
 @media (max-width: 520px) {
   dialog.values .field { grid-template-columns: 1fr; row-gap: 4px; }
-  dialog.values .field.net { grid-template-columns: 1fr auto; }
-  dialog.values .field.net label { grid-column: 1 / -1; }
-  dialog.values .msg { grid-column: 1 / -1; }
+  dialog.values .field.net { grid-template-columns: minmax(0, 1fr) auto; }
+  dialog.values .field.net label, dialog.values input.net-name { grid-column: 1 / -1; }
+  dialog.values .msg, dialog.values .field.net .msg { grid-column: 1 / -1; }
   .tools { margin-left: 0; }
 }
 
