@@ -110,6 +110,9 @@ a:hover { text-decoration: underline; }
 /* the icon shows what a click switches to: a moon while light, a sun while dark */
 .theme-btn .sun, .theme-btn[data-mode="dark"] .moon { display: none; }
 .theme-btn[data-mode="dark"] .sun { display: block; }
+@media (max-width: 860px) {
+  .site-nav .hide-sm { display: none; }                   /* Overview and Peering: the hero and the guide tabs cover them */
+}
 @media (max-width: 680px) {
   .site-nav .hide-sm, .site-nav .gh { display: none; }   /* the repository link moves to the footer */
   .site-nav { gap: 10px; }
@@ -171,6 +174,9 @@ dialog.search::backdrop { background: rgba(8, 12, 20, .55); }
 .card[data-p="aws"]   { --card-accent: #ff9900; }
 .card[data-p="azure"] { --card-accent: #0078d4; }
 .card[data-p="gcp"]   { --card-accent: #1a73e8; }
+.card.wide { grid-column: 1 / -1; }                      /* peering: one row under the three clouds */
+.card.wide h3 { margin-top: 0; }
+.card.wide .go { line-height: 1.9; }
 
 /* ---------- Figure / diagram ---------- */
 figure.diagram { margin: 10px 0 40px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px; box-shadow: var(--shadow); overflow-x: auto; }

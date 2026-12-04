@@ -26,6 +26,8 @@
     <circle cx="216" cy="469" r="7" fill="#0078D4"/><text x="232" y="476">Azure</text>
     <rect x="322" y="446" width="194" height="46" rx="23" fill="#1B2533" stroke="#334155"/>
     <circle cx="348" cy="469" r="7" fill="#1A73E8"/><text x="364" y="476">Google Cloud</text>
+    <rect x="530" y="446" width="132" height="46" rx="23" fill="#1B2533" stroke="#334155"/>
+    <circle cx="556" cy="469" r="7" fill="#48BB78"/><text x="572" y="476">Peering</text>
   </g>
 
   <!-- brand -->

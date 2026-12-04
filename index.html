@@ -9,13 +9,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
   <title>Perimeter — Locked-down cloud reference architectures</title>
-  <meta name="description" content="Reference guides for a locked-down cloud environment on AWS, Azure and GCP: one VPC for all assets, access restricted to a known IP allowlist, services reached over private endpoints.">
+  <meta name="description" content="Reference guides for a locked-down cloud environment on AWS, Azure and GCP: one VPC for all assets, access restricted to a known IP allowlist, services reached over private endpoints, and private VPN connections between the clouds.">
   <link rel="canonical" href="https://artofscripting.github.io/perimeter/">
   <!-- link previews (Slack, Teams, LinkedIn, X, ...) -->
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Perimeter">
   <meta property="og:title" content="Perimeter: locked-down cloud reference architectures">
-  <meta property="og:description" content="One VPC, a known IP allowlist, everything private. Step-by-step guides for AWS, Azure and Google Cloud, with CLI, console and Terraform.">
+  <meta property="og:description" content="One VPC, a known IP allowlist, everything private. Step-by-step guides for AWS, Azure and Google Cloud, with CLI, console and Terraform, plus guides for connecting two clouds privately.">
   <meta property="og:url" content="https://artofscripting.github.io/perimeter/">
   <meta property="og:image" content="https://artofscripting.github.io/perimeter/assets/social.png">
   <meta property="og:image:width" content="1200">
@@ -41,6 +41,7 @@
         <a href="#aws">AWS</a>
         <a href="#azure">Azure</a>
         <a href="#gcp">GCP</a>
+        <a href="#peering/aws-azure" class="hide-sm">Peering</a>
         <button class="search-btn" id="search-open" type="button" aria-haspopup="dialog" aria-label="Search the guides">
           <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M13 13l4.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
           <span>Search</span><kbd>/</kbd>
@@ -67,7 +68,8 @@
           Terraform module for each baseline. Each cloud
           comes in two flavours: a fully-private <strong>baseline</strong>, and a
           <strong>public edge</strong> that safely exposes an app behind a web gateway, WAF
-          and firewall.
+          and firewall. Three <strong>peering</strong> guides connect the private networks
+          of any two clouds over an encrypted VPN.
         </p>
 
         <div class="cards">
@@ -88,6 +90,11 @@
             <h3>Google Cloud</h3>
             <p>VPC &middot; firewall allowlist &middot; Private Service Connect &middot; VPC Service Controls.</p>
             <span class="go"><a href="#gcp">Baseline &rarr;</a> &nbsp;·&nbsp; <a href="#gcp/edge">Public edge &rarr;</a></span>
+          </div>
+          <div class="card wide" data-p="peering">
+            <h3>Connect two clouds</h3>
+            <p>Site-to-Site VPN with BGP between private networks &middot; scoped routes and firewall rules &middot; private DNS forwarding &middot; no workload gets a public IP.</p>
+            <span class="go"><a href="#peering/aws-azure">AWS + Azure &rarr;</a> &nbsp;·&nbsp; <a href="#peering/aws-gcp">AWS + Google Cloud &rarr;</a> &nbsp;·&nbsp; <a href="#peering/azure-gcp">Azure + Google Cloud &rarr;</a></span>
           </div>
         </div>
 
