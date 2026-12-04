@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <!-- Link-preview card for the Perimeter site. assets/social.png is this file rendered at 1200x630. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0B1220"/>
+      <stop offset="1" stop-color="#14233F"/>
+    </linearGradient>
+    <marker id="ok" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#48BB78"/></marker>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)"/>
+
+  <!-- words -->
+  <text x="72" y="112" font-size="19" font-weight="700" letter-spacing="3" fill="#5B9BFF">CLOUD PERIMETER REFERENCE ARCHITECTURES</text>
+  <text font-size="56" font-weight="800" fill="#F3F6FB" letter-spacing="-1">
+    <tspan x="72" y="206">One VPC.</tspan>
+    <tspan x="72" y="276">A known IP allowlist.</tspan>
+    <tspan x="72" y="346">Everything private.</tspan>
+  </text>
+  <text x="72" y="408" font-size="25" fill="#9AA7B8">Step-by-step guides: CLI, console and Terraform</text>
+
+  <!-- the three clouds -->
+  <g font-size="21" font-weight="700" fill="#E6EDF3">
+    <rect x="72" y="446" width="104" height="46" rx="23" fill="#1B2533" stroke="#334155"/>
+    <circle cx="98" cy="469" r="7" fill="#FF9900"/><text x="114" y="476">AWS</text>
+    <rect x="190" y="446" width="118" height="46" rx="23" fill="#1B2533" stroke="#334155"/>
+    <circle cx="216" cy="469" r="7" fill="#0078D4"/><text x="232" y="476">Azure</text>
+    <rect x="322" y="446" width="194" height="46" rx="23" fill="#1B2533" stroke="#334155"/>
+    <circle cx="348" cy="469" r="7" fill="#1A73E8"/><text x="364" y="476">Google Cloud</text>
+  </g>
+
+  <!-- brand -->
+  <text x="72" y="566" font-size="30" font-weight="800" fill="#F3F6FB">Peri<tspan fill="#5B9BFF">meter</tspan></text>
+  <text x="242" y="565" font-size="20" fill="#9AA7B8">artofscripting.github.io/perimeter</text>
+
+  <!-- the model, in miniature -->
+  <rect x="902" y="78" width="226" height="48" rx="10" fill="#2D1215" stroke="#E53E3E" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="1015" y="109" font-size="19" font-weight="700" fill="#FCA5A5" text-anchor="middle">Public internet</text>
+  <line x1="1015" y1="128" x2="1015" y2="176" stroke="#E53E3E" stroke-width="2" stroke-dasharray="5 5"/>
+  <circle cx="1015" cy="152" r="12" fill="#0E1729" stroke="#E53E3E" stroke-width="2"/>
+  <line x1="1007" y1="144" x2="1023" y2="160" stroke="#E53E3E" stroke-width="2"/>
+
+  <rect x="778" y="178" width="350" height="312" rx="18" fill="#5B9BFF" fill-opacity="0.06" stroke="#5B9BFF" stroke-width="2.5" stroke-dasharray="10 7"/>
+  <rect x="778" y="178" width="132" height="38" rx="12" fill="#2A4A80"/>
+  <text x="796" y="204" font-size="19" font-weight="700" fill="#FFFFFF">One VPC</text>
+
+  <rect x="806" y="244" width="294" height="96" rx="12" fill="#1B2533" stroke="#5B9BFF" stroke-width="1.5"/>
+  <rect x="806" y="244" width="7" height="96" rx="3" fill="#5B9BFF"/>
+  <text x="832" y="283" font-size="22" font-weight="700" fill="#F3F6FB">Private workloads</text>
+  <text x="832" y="314" font-size="17" fill="#9AA7B8">no public IP</text>
+
+  <line x1="953" y1="342" x2="953" y2="364" stroke="#94A3B8" stroke-width="2"/>
+
+  <rect x="806" y="366" width="294" height="96" rx="12" fill="#1B2533" stroke="#334155" stroke-width="1.5"/>
+  <text x="832" y="405" font-size="22" font-weight="700" fill="#F3F6FB">Private endpoints</text>
+  <text x="832" y="436" font-size="17" fill="#9AA7B8">managed services, private DNS</text>
+
+  <!-- the only way in -->
+  <line x1="668" y1="292" x2="800" y2="292" stroke="#48BB78" stroke-width="3" marker-end="url(#ok)"/>
+  <text x="722" y="320" font-size="16" font-weight="700" fill="#68D391" text-anchor="middle">allowlist only</text>
+</svg>
