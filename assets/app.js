@@ -230,7 +230,7 @@
     return i === 2 && list.length > 3 ? list[2] + " +" + (list.length - 3) + " more" : list[i];
   }
   /* The reader's diagram options: the Ubuntu VM left out or renamed, named
-     workloads, a sign-in IdP. These change a diagram's layout, so the diagram
+     workloads and managed services, a sign-in IdP. These change a diagram's layout, so the diagram
      is drawn again in the browser by the same code that generated it
      (scripts/diagram-browser.js), and then the values are swapped in. */
   function layoutOptions() {
@@ -238,6 +238,7 @@
     if (values.ubuntu === false) o.ubuntu = false;
     if (values.ubuntuName) o.ubuntuName = values.ubuntuName;
     if (values.workloads) o.workloads = values.workloads;
+    if (values.services) o.services = values.services;
     if (signIn) o.idp = signIn.label;
     return Object.keys(o).length ? o : null;
   }
@@ -246,6 +247,7 @@
     if (o.ubuntu === false) text = text.replace(/(a )?secure Ubuntu VM, /, "");
     else if (o.ubuntuName) text = text.replace("secure Ubuntu VM", "secure Ubuntu VM (" + o.ubuntuName + ")");
     if (o.workloads) text += ". Private workloads: " + o.workloads.join(", ");
+    if (o.services) text += ". Managed services: " + o.services.join(", ");
     if (o.idp && current.v === "edge") text += ". Users sign in with " + o.idp;
     return text;
   }
@@ -477,12 +479,14 @@
   /* A network's name goes into descriptions and comments, often inside double
      quotes in a shell or HCL string, so it is kept to characters that are safe
      there: no quotes, $, backticks or backslashes. */
-  function checkName(raw) {
+  /* Names that only label diagrams (workloads, services, the VM) may also use "\u00b7". */
+  function checkName(raw, diagramOnly) {
     var v = raw.replace(/\s+/g, " ").trim();
     if (!v) return { value: "" };
     if (v.length > 32) return { error: "Keep the name to 32 characters." };
-    if (!/^[\p{L}\p{N}][\p{L}\p{N} ._,:()\/&+@-]*$/u.test(v))
-      return { error: "Use letters, digits, spaces and . _ , : ( ) / & + @ - only, starting with a letter or digit." };
+    var re = diagramOnly ? /^[\p{L}\p{N}][\p{L}\p{N} ._,:()\/&+@\u00b7-]*$/u : /^[\p{L}\p{N}][\p{L}\p{N} ._,:()\/&+@-]*$/u;
+    if (!re.test(v))
+      return { error: "Use letters, digits, spaces and . _ , : ( ) / & + @ " + (diagramOnly ? "\u00b7 " : "") + "- only, starting with a letter or digit." };
     return { value: v };
   }
   function checkPattern(re, message) {
@@ -570,12 +574,12 @@
     }
     return out.some(function (n, i) { return n && (mine || n !== NETS.labels[i]); }) ? out : [];
   }
-  /* The workloads' names label the diagrams only; duplicates are dropped. */
+  /* Workload and managed service names label the diagrams only; duplicates are dropped. */
   function cleanWorkloads(list) {
     var out = [];
     (Array.isArray(list) ? list : []).forEach(function (raw) {
       if (typeof raw !== "string" || out.length >= WORKLOADS_MAX) return;
-      var r = checkName(raw);
+      var r = checkName(raw, true);
       if (r.value && out.indexOf(r.value) < 0) out.push(r.value);
     });
     return out;
@@ -596,10 +600,12 @@
     });
     if (typeof raw.idp === "string" && idpById(raw.idp)) out.idp = raw.idp;
     if (raw.ubuntu === false) out.ubuntu = false;
-    var ubuntuName = typeof raw.ubuntuName === "string" ? checkName(raw.ubuntuName) : {};
+    var ubuntuName = typeof raw.ubuntuName === "string" ? checkName(raw.ubuntuName, true) : {};
     if (ubuntuName.value) out.ubuntuName = ubuntuName.value;
     var workloads = cleanWorkloads(raw.workloads);
     if (workloads.length) out.workloads = workloads;
+    var services = cleanWorkloads(raw.services);
+    if (services.length) out.services = services;
     return out;
   }
   function valueCount() {
@@ -848,54 +854,76 @@
     ubuntuName.input.addEventListener("input", function () { judgeName(ubuntuName); });
     ubuntuBox.addEventListener("change", function () { ubuntuName.input.disabled = !ubuntuBox.checked; });
     diagramSet.appendChild(ubuntuName.row);
-    var wlBox = document.createElement("div"), wlAdd = document.createElement("button"), workloads = [];
-    wlBox.className = "nets";
-    wlAdd.type = "button"; wlAdd.className = "btn small add-net"; wlAdd.id = "values-add-wl"; wlAdd.textContent = "+ Add workload";
-    wlAdd.addEventListener("click", function () { addWorkload("").input.focus(); });
-    diagramSet.appendChild(wlBox); diagramSet.appendChild(wlAdd);
-
-    function addWorkload(name) {
-      var entry = makeRow("", "", ""), remove = document.createElement("button");
-      remove.type = "button"; remove.className = "x net-remove"; remove.textContent = "\u00d7";
-      entry.row.classList.add("wl"); entry.row.insertBefore(remove, entry.msg);
-      entry.input.classList.add("name"); entry.input.maxLength = 40; entry.input.value = name; entry.remove = remove;
-      entry.input.addEventListener("input", judgeWorkloads);
-      remove.addEventListener("click", function () {
-        var at = workloads.indexOf(entry);
-        workloads.splice(at, 1); entry.row.remove(); renumberWorkloads(); judgeWorkloads();
-        (workloads[Math.min(at, workloads.length - 1)] || { input: wlAdd }).input.focus();
-      });
-      workloads.push(entry); wlBox.appendChild(entry.row); renumberWorkloads();
-      return entry;
+    /* A list of names for one diagram card (workloads, managed services): rows with
+       a remove button, an add button, and no duplicates. */
+    function nameList(set, opt) {
+      var box = document.createElement("div"), add = document.createElement("button"), list = { entries: [] };
+      box.className = "nets";
+      add.type = "button"; add.className = "btn small add-net"; add.id = "values-add-" + opt.id; add.textContent = "+ Add " + opt.noun;
+      add.addEventListener("click", function () { addEntry("").input.focus(); });
+      set.appendChild(box); set.appendChild(add);
+      function addEntry(name) {
+        var entry = makeRow("", "", ""), remove = document.createElement("button");
+        remove.type = "button"; remove.className = "x net-remove"; remove.textContent = "\u00d7";
+        entry.row.classList.add("wl"); entry.row.insertBefore(remove, entry.msg);
+        entry.input.classList.add("name"); entry.input.maxLength = 40; entry.input.value = name; entry.remove = remove;
+        entry.input.addEventListener("input", judgeList);
+        remove.addEventListener("click", function () {
+          var at = list.entries.indexOf(entry);
+          list.entries.splice(at, 1); entry.row.remove(); renumber(); judgeList();
+          (list.entries[Math.min(at, list.entries.length - 1)] || { input: add }).input.focus();
+        });
+        list.entries.push(entry); box.appendChild(entry.row); renumber();
+        return entry;
+      }
+      function renumber() {
+        list.entries.forEach(function (entry, i) {
+          var id = "val-" + opt.id + "-" + (i + 1), title = opt.noun.charAt(0).toUpperCase() + opt.noun.slice(1);
+          entry.input.id = id; entry.input.name = id; entry.label.htmlFor = id; entry.msg.id = id + "-msg";
+          entry.input.setAttribute("aria-describedby", entry.msg.id + " " + opt.hint);
+          entry.label.textContent = title + " " + (i + 1);
+          entry.input.placeholder = opt.examples[i] || title + " name";
+          entry.remove.setAttribute("aria-label", "Remove " + opt.noun + " " + (i + 1));
+        });
+        add.disabled = list.entries.length >= WORKLOADS_MAX;
+      }
+      /* returns the names to store, or null when one is invalid; empty rows are skipped */
+      function judgeList() {
+        var names = [], bad = false;
+        list.entries.forEach(function (entry) {
+          var v = judgeName(entry);
+          if (v === null) { bad = true; return; }
+          if (!v) return;
+          if (names.indexOf(v) >= 0) { showResult(entry, v + " is already in the list."); bad = true; return; }
+          names.push(v);
+        });
+        return bad ? null : names;
+      }
+      list.fill = function (names) {
+        list.entries.forEach(function (entry) { entry.row.remove(); });
+        list.entries = [];
+        (names || []).forEach(function (name) { addEntry(name); });
+        renumber(); judgeList();
+      };
+      list.judge = judgeList;
+      list.firstBad = function () {
+        return list.entries.filter(function (entry) { return entry.row.classList.contains("bad"); })[0].input;
+      };
+      return list;
     }
-    function renumberWorkloads() {
-      workloads.forEach(function (entry, i) {
-        var id = "val-wl-" + (i + 1);
-        entry.input.id = id; entry.input.name = id; entry.label.htmlFor = id; entry.msg.id = id + "-msg";
-        entry.input.setAttribute("aria-describedby", entry.msg.id + " val-wl-hint");
-        entry.label.textContent = "Workload " + (i + 1);
-        entry.input.placeholder = ["Payroll API", "Customer portal", "Batch jobs"][i] || "Workload name";
-        entry.remove.setAttribute("aria-label", "Remove workload " + (i + 1));
-      });
-      wlAdd.disabled = workloads.length >= WORKLOADS_MAX;
-    }
+    var workloads = nameList(diagramSet, { id: "wl", noun: "workload", hint: "val-wl-hint",
+      examples: ["Payroll API", "Customer portal", "Batch jobs"] });
+    var serviceSet = fieldset("Diagrams: managed services");
+    hintFor(serviceSet, "val-svc-hint", "Name the managed services your workloads reach over private endpoints (databases, " +
+      "storage, secrets, queues). They replace the examples in the diagrams' managed services card (up to four rows, then " +
+      "a count). The diagrams only, not the commands.");
+    var services = nameList(serviceSet, { id: "svc", noun: "service", hint: "val-svc-hint",
+      examples: ["Orders database", "Document storage", "App secrets"] });
     /* returns the name to store ("" for none), or null when invalid */
     function judgeName(entry) {
-      var r = checkName(entry.input.value);
+      var r = checkName(entry.input.value, true);
       showResult(entry, r.error);
       return r.error ? null : r.value;
-    }
-    /* returns the names to store, or null when one is invalid; empty rows are skipped */
-    function judgeWorkloads() {
-      var list = [], bad = false;
-      workloads.forEach(function (entry) {
-        var v = judgeName(entry);
-        if (v === null) { bad = true; return; }
-        if (!v) return;
-        if (list.indexOf(v) >= 0) { showResult(entry, v + " is already in the list."); bad = true; return; }
-        list.push(v);
-      });
-      return bad ? null : list;
     }
     function addNet(value, name) {
       var entry = makeRow("", "", "");
@@ -980,10 +1008,8 @@
       idpSelect.value = values.idp || "";
       ubuntuBox.checked = values.ubuntu !== false; ubuntuName.input.disabled = !ubuntuBox.checked;
       ubuntuName.input.value = values.ubuntuName || ""; judgeName(ubuntuName);
-      workloads.slice().forEach(function (entry) { entry.row.remove(); });
-      workloads = [];
-      (values.workloads || []).forEach(function (name) { addWorkload(name); });
-      renumberWorkloads(); judgeWorkloads();
+      workloads.fill(values.workloads);
+      services.fill(values.services);
     }
     function openDialog() { fill(); dialog.showModal(); }
     function clearValues() { values = {}; saveValues(); showValuesState(); repaintInPlace(); }
@@ -1009,10 +1035,11 @@
       var named = judgeName(ubuntuName);
       if (named === null) firstBad = firstBad || ubuntuName.input;
       else if (named) next.ubuntuName = named;
-      var listed = judgeWorkloads();
-      if (listed === null) {
-        firstBad = firstBad || workloads.filter(function (entry) { return entry.row.classList.contains("bad"); })[0].input;
-      } else if (listed.length) next.workloads = listed;
+      [["workloads", workloads], ["services", services]].forEach(function (pair) {
+        var listed = pair[1].judge();
+        if (listed === null) firstBad = firstBad || pair[1].firstBad();
+        else if (listed.length) next[pair[0]] = listed;
+      });
       if (firstBad) { firstBad.focus(); return; }
       values = next; saveValues(); showValuesState();
       dialog.close();

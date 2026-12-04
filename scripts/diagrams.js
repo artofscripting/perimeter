@@ -45,6 +45,7 @@ const clouds = {
 //   ubuntu: false      leave the Ubuntu VM out
 //   ubuntuName         a name for it (the OS moves to a detail line)
 //   workloads          names of the private workloads; the first few are drawn
+//   services           names of the managed services reached over private endpoints
 //   idp                the identity provider the public edge signs users in with
 // With none set, the drawings are the generated ones.
 const SHOWN = 4;
@@ -56,6 +57,9 @@ const loggingCard = (p, o) => o.ubuntu === false
   ? { ...p.logging, lines: p.logging.lines.filter((line) => !line.includes("Ubuntu")) }
   : p.logging;
 const footerOf = (node) => node.tag || node.note;
+const servicesCard = (d, o) => o.services?.length
+  ? { ...d.services, lines: listed(o.services), note: "private endpoints only", fit: "lines" }
+  : d.services;
 
 function baseline(p, d, o) {
   const ubuntu = o.ubuntu !== false, gap = 16, zoneY = 164;
@@ -63,9 +67,13 @@ function baseline(p, d, o) {
   const appHeight = nodeHeight(app.lines.length, footerOf(app)), ubuntuHeight = nodeHeight(2, true);
   const stack = appHeight + (ubuntu ? gap + ubuntuHeight : 0);
   // At least tall enough that the logging card stays clear of the allowlist.
-  const zoneHeight = Math.max(stack + 60, 214), shift = zoneHeight - 266;
+  const zoneHeight = Math.max(stack + 60, 214);
+  let shift = zoneHeight - 266;
   const row1 = zoneY + 40 + (zoneHeight - 60 - stack) / 2, row2 = row1 + appHeight + gap;
   const dataZone = 462 + shift, data = 502 + shift, dataHeight = nodeHeight(3, true);
+  const services = servicesCard(d, o);
+  const servicesHeight = Math.max(dataHeight, nodeHeight(services.lines.length, footerOf(services)));
+  shift += servicesHeight - dataHeight;
   const logging = loggingCard(p, o);
   const sideY = row1 + (stack - nodeHeight(2)) / 2;
   return {
@@ -80,9 +88,9 @@ function baseline(p, d, o) {
       { type: "node", x: 366, y: row1, w: 270, tone: "accent", ...app },
       ...ubuntu ? [{ type: "node", x: 366, y: row2, w: 270, h: ubuntuHeight, tone: "accent", icon: "ubuntu", ...ubuntuCard(p, o) }] : [],
       { type: "node", x: d.side.inZone ? 660 : 680, y: sideY, w: 250, h: nodeHeight(2), ...d.side },
-      { type: "zone", x: 346, y: dataZone, w: 584, h: 188, label: p.dataZone },
+      { type: "zone", x: 346, y: dataZone, w: 584, h: 188 + servicesHeight - dataHeight, label: p.dataZone },
       { type: "node", x: 366, y: data, w: 266, h: dataHeight, tone: "accent", icon: "lan-connect", ...d.endpoints },
-      { type: "node", x: 664, y: data, w: 246, h: dataHeight, icon: "cloud-lock", ...d.services },
+      { type: "node", x: 664, y: data, w: 246, h: servicesHeight, icon: "cloud-lock", ...services },
       { type: "edge", kind: "allow", points: [[276, row1 + 42], [364, row1 + 42]], label: "allow only", at: [284, row1 + 32] },
       ...ubuntu ? [{ type: "edge", kind: "allow", points: [[276, row2 + 53], [364, row2 + 53]] }] : [],
       { type: "edge", kind: "private", points: [[500, row1 + stack], [500, dataZone - 2]], label: p.inside, at: [512, dataZone - 18] },
@@ -115,8 +123,10 @@ function edge(p, d, o) {
   });
   const shift = Math.max(row1 + appHeight, y - gap) + 20 - 702;
   const row2 = 774 + shift, row2Height = nodeHeight(3);
+  const services = servicesCard(d, o);
+  const extra = Math.max(row2Height, nodeHeight(services.lines.length, footerOf(services))) - row2Height;
   return {
-    accent: p.accent, width: 1000, height: 1012 + shift, title: d.title, subtitle: d.subtitle,
+    accent: p.accent, width: 1000, height: 1012 + shift + extra, title: d.title, subtitle: d.subtitle,
     privateLegend: p.privateLegend, allowLegend: "admin access from allowlist",
     legend: ["public", "inspect", "private", "nodirect", "allow"],
     items: [
@@ -126,13 +136,13 @@ function edge(p, d, o) {
       { type: "boundary", x: 120, y: 252, w: 760, h: 178, label: d.edgeNetwork, meta: p.meta, metaFrom: 420 },
       { type: "node", tone: "accent", x: 150, y: 300, w: 340, h: 106, icon: "sitemap", ...gateway },
       { type: "node", x: 510, y: 300, w: 340, h: 106, icon: "wall-fire", ...d.firewall },
-      { type: "boundary", tone: "neutral", x: 320, y: top, w: 640, h: 450 + shift, label: d.privateNetwork, badge: d.badge },
+      { type: "boundary", tone: "neutral", x: 320, y: top, w: 640, h: 450 + shift + extra, label: d.privateNetwork, badge: d.badge },
       { type: "zone", x: 336, y: 518, w: 608, h: 184 + shift, label: p.appZone },
       { type: "node", tone: "accent", x: 352, y: row1, w: 280, h: Math.max(row1Height, appHeight), icon: "application-cog", ...app },
       ...column,
-      { type: "zone", x: 336, y: 734 + shift, w: 608, h: 162, label: p.dataZone },
+      { type: "zone", x: 336, y: 734 + shift, w: 608, h: 162 + extra, label: p.dataZone },
       { type: "node", tone: "accent", x: 352, y: row2, w: 280, h: row2Height, icon: "lan-connect", ...d.endpoints },
-      { type: "node", x: 652, y: row2, w: 276, h: row2Height, icon: "cloud-lock", ...d.services },
+      { type: "node", x: 652, y: row2, w: 276, h: row2Height + extra, icon: "cloud-lock", ...services },
       { type: "allowlist", x: 40, y: 500, w: 236, heading: "KNOWN NETWORKS", sub: "the baseline allowlist", rows: knownNetworks, footer: [p.allowlist] },
       { type: "node", x: 40, y: row2, w: 236, h: nodeHeight(loggingCard(p, o).lines.length), ...loggingCard(p, o) },
       { type: "edge", kind: "public", points: [[500, 132], [500, 150]] },

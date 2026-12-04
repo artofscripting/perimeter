@@ -60,7 +60,9 @@ Auth0, PingOne, OneLogin, Keycloak, JumpCloud or Amazon Cognito). The edge
 guides' OIDC examples are written for Okta; choosing another swaps in its
 issuer and endpoints and names it in the edge diagrams. Under **Diagrams:
 private workloads** you can leave the secure Ubuntu VM out of the diagrams,
-rename it, and name up to 12 private workloads (the diagrams list four rows,
+rename it, and name up to 12 private workloads; under **Diagrams: managed
+services** you can replace the managed services card's entries with your own
+(up to 12 each; the diagrams list four rows,
 then a count). These only change the diagrams, which the site redraws in the
 browser with `scripts/diagram-browser.js`. All values are stored in your browser only and never leave it. Each guide's
 checklist is tickable too, with its progress saved the same way. **Print / PDF**

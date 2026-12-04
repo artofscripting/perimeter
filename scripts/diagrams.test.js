@@ -69,7 +69,9 @@ test("diagram labels stay inside their cards and the canvas", { timeout: 60000 }
     const variants = [{ ubuntu: false }, { ubuntu: false, idp: "Microsoft Entra ID" },
       { workloads: ["Payroll API", "Customer portal backend", "Reporting jobs", "Billing worker"], ubuntuName: "build-runner-01 (CI)", idp: "PingOne" },
       { workloads: ["A very long workload name, 32 ch", "b", "c", "d", "e", "f", "g"], ubuntu: false, idp: "Amazon Cognito" },
-      { workloads: ["Payroll API"], ubuntuName: "Ubuntu jump host with long name" }];
+      { workloads: ["Payroll API"], ubuntuName: "Ubuntu jump host with long name" },
+      { services: ["Orders database", "Document storage", "App secrets", "Event queue"] },
+      { services: ["A very long managed service name", "b", "c", "d", "e"], workloads: ["x", "y", "z", "w", "v"], ubuntu: false }];
     for (const options of variants) {
       for (const [, target, spec] of buildDiagrams(options).slice(1)) {
         await page.setContent(render(spec, "dark", icons));
@@ -99,6 +101,8 @@ test("diagram labels stay inside their cards and the canvas", { timeout: 60000 }
         assert.equal(problems.text.includes("Ubuntu 24.04"), options.ubuntu !== false, `${label}: Ubuntu VM shown only when included`);
         for (const name of (options.workloads ?? []).slice(0, 3)) assert(problems.text.includes(name), `${label}: shows ${name}`);
         if (options.workloads?.length > 4) assert(problems.text.includes(`+${options.workloads.length - 3} more`), `${label}: counts the rest`);
+        for (const name of (options.services ?? []).slice(0, 3)) assert(problems.text.includes(name), `${label}: shows ${name}`);
+        if (options.services?.length > 4) assert(problems.text.includes(`+${options.services.length - 3} more`), `${label}: counts the other services`);
         if (options.ubuntuName && options.ubuntu !== false) assert(problems.text.includes(options.ubuntuName), label);
         if (target.endsWith("public-edge") && options.idp) assert(problems.text.includes(options.idp), `${label}: names the IdP`);
       }
@@ -262,6 +266,9 @@ test("site diagrams preserve themes, print, mobile, values, search and error fal
     await page.type("#val-net-3-name", 'Lab "west"');
     assert(await page.$eval("#val-net-3-msg", (m) => m.textContent.includes("letters, digits")), "unsafe names are refused");
     await page.click("#val-net-3-name", { clickCount: 3 });
+    await page.type("#val-net-3-name", "Lab \u00b7 west");
+    assert(await page.$eval("#val-net-3-msg", (m) => m.textContent.includes("letters, digits")), "network names stay within cloud description characters");
+    await page.click("#val-net-3-name", { clickCount: 3 });
     await page.type("#val-net-3-name", "Lab (west)");
     await page.click('.net-remove[aria-label="Remove network 1"]');
     await page.click('#values-form button[type="submit"]');
@@ -277,7 +284,7 @@ test("site diagrams preserve themes, print, mobile, values, search and error fal
     assert.equal(await page.$eval("#val-net-2-name", (input) => input.value), "Lab (west)", "names come back into the dialog");
     await page.click("#values-close");
 
-    await page.evaluate(() => localStorage.setItem("perimeter.values.v1", JSON.stringify({ idp: "entra", ubuntu: false, workloads: ["Payroll API", "Billing worker"] })));
+    await page.evaluate(() => localStorage.setItem("perimeter.values.v1", JSON.stringify({ idp: "entra", ubuntu: false, workloads: ["Payroll API", "Billing worker"], services: ["Orders database", "App secrets"] })));
     const docDiagrams = () => page.waitForFunction(() => [...document.querySelectorAll("#doc figure.diagram img")].every((image) => image.src.startsWith("data:") && image.complete));
     for (const [route, issuer] of [
       ["#aws/edge", '"AuthorizationEndpoint": "https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/authorize"'],
@@ -295,6 +302,7 @@ test("site diagrams preserve themes, print, mobile, values, search and error fal
         assert(svg.includes("Payroll API") && svg.includes("Billing worker") && svg.includes("Microsoft Entra ID"), `${route} diagram shows workloads and IdP`);
         assert(!svg.includes("Ubuntu 24.04") && !alt.includes("Ubuntu"), `${route} leaves the Ubuntu VM out`);
         assert(alt.includes("Private workloads: Payroll API, Billing worker"), `${route} alt text lists workloads`);
+        assert(svg.includes("Orders database") && svg.includes("App secrets") && alt.includes("Managed services: Orders database, App secrets"), `${route} diagram lists the managed services`);
       }
       assert.deepEqual(await page.evaluate(() => window.cspErrors), [], route);
     }
@@ -302,7 +310,8 @@ test("site diagrams preserve themes, print, mobile, values, search and error fal
     assert.equal(await page.$eval("#val-idp", (select) => select.value), "entra");
     assert.equal(await page.$eval("#val-ubuntu", (box) => box.checked), false);
     assert(await page.$eval("#val-ubuntu-name", (input) => input.disabled), "the name waits for the VM to be included");
-    assert.equal(await page.$$eval("#values-fields .field.wl", (rows) => rows.length), 2);
+    assert.equal(await page.$$eval("#values-fields .field.wl", (rows) => rows.length), 4);
+    assert.equal(await page.$eval("#val-svc-2", (input) => input.value), "App secrets");
     await page.select("#val-idp", "okta");
     await page.click("#val-ubuntu");
     await page.type("#val-ubuntu-name", "Build runner");
@@ -312,12 +321,18 @@ test("site diagrams preserve themes, print, mobile, values, search and error fal
     await page.click("#val-wl-3", { clickCount: 3 });
     await page.type("#val-wl-3", "Batch jobs");
     await page.click('.net-remove[aria-label="Remove workload 1"]');
+    await page.click('.net-remove[aria-label="Remove service 2"]');
+    await page.click("#values-add-svc");
+    await page.type("#val-svc-2", "Orders database");
+    assert(await page.$eval("#val-svc-2-msg", (m) => m.textContent.includes("already in the list")), "duplicate services are refused");
+    await page.click("#val-svc-2", { clickCount: 3 });
+    await page.type("#val-svc-2", "Pub/Sub \u00b7 events");
     await page.click('#values-form button[type="submit"]');
     const options = await page.evaluate(() => JSON.parse(localStorage.getItem("perimeter.values.v1")));
-    assert.deepEqual(options, { idp: "okta", ubuntuName: "Build runner", workloads: ["Billing worker", "Batch jobs"] });
+    assert.deepEqual(options, { idp: "okta", ubuntuName: "Build runner", workloads: ["Billing worker", "Batch jobs"], services: ["Orders database", "Pub/Sub \u00b7 events"] });
     await docDiagrams();
     const rerendered = await page.$eval("#doc figure.diagram img", (image) => decodeURIComponent(image.src.split(",")[1]));
-    assert(rerendered.includes("Build runner") && rerendered.includes("Batch jobs") && !rerendered.includes("Payroll API"), "diagram follows the dialog");
+    assert(rerendered.includes("Build runner") && rerendered.includes("Batch jobs") && rerendered.includes("Pub/Sub \u00b7 events") && !rerendered.includes("Payroll API") && !rerendered.includes("App secrets"), "diagram follows the dialog");
     assert(await page.$eval("#doc", (doc) => [...doc.querySelectorAll(".val")].some((value) => value.textContent === "https://<your-org>.okta.com/oauth2/default")));
     await page.evaluate(() => localStorage.removeItem("perimeter.values.v1"));
     await page.reload({ waitUntil: "networkidle0" });
