@@ -47,6 +47,10 @@ Readdress or rebuild the Google Cloud network and its subnets first. Changing
 the diagram, routes or an allowlist does not renumber existing resources.
 Check edge, service and office networks too.</p>
 </blockquote>
+<blockquote>
+<p><strong>No CLI access?</strong> Every step below has a click-by-click equivalent in
+<a href="#doing-it-by-hand-consoles">Doing it by hand (consoles)</a>.</p>
+</blockquote>
 <h2 id="connection-diagram">Connection diagram</h2>
 <figure class="diagram"><img class="diagram-light" src="aws-gcp.svg" alt="AWS + Google Cloud peering: architecture diagram. A text version follows."><img class="diagram-dark" src="aws-gcp-dark.svg" alt="AWS + Google Cloud peering: architecture diagram. A text version follows."></figure>
 <h2 id="1-plan-the-connection">1. Plan the connection</h2>
@@ -118,55 +122,144 @@ inside /30s across all connected Cloud Routers.</p>
 <td><code>169.254.11.6</code></td>
 </tr>
 </tbody></table>
+<p>The commands use these names. The Google Cloud ones match the
+<a href="../gcp/">Google Cloud baseline</a>; change them if yours differ.</p>
+<pre><code class="language-bash">export AWS_DEFAULT_REGION=us-east-1
+export PROJECT=perimeter-prod REGION=us-central1
+gcloud config set project $PROJECT
+VPC_ID=&lt;aws-vpc-id&gt;            # the AWS VPC
+NETWORK=net-perimeter          # the Google Cloud VPC, already readdressed
+
+# One pre-shared key per tunnel. AWS accepts 8 to 64 letters, digits, periods
+# and underscores, not starting with 0, so each key begins with a letter.
+# Store them in a secrets manager; here they exist only as shell variables.
+for N in 1 2 3 4; do eval &quot;PSK$N=k$(openssl rand -hex 24)&quot;; done
+</code></pre>
 <h2 id="2-create-google-clouds-gateway-and-router">2. Create Google Cloud&#39;s gateway and router</h2>
-<ol>
-<li>In <strong>VPC network</strong>, select the custom-mode VPC and its non-overlapping
-subnet. Use global dynamic routing if remote routes must reach subnets in
-other regions; otherwise explicitly plan regional route visibility.</li>
-<li>In <strong>Cloud Routers</strong>, create a router in the VPN region, attached to this
-VPC, with ASN <code>64514</code>. Use <strong>custom advertisements</strong> for only the required
-local subnet ranges, initially <code>10.40.1.0/24</code>; do not advertise a default.</li>
-<li>In <strong>Hybrid Connectivity &gt; VPN</strong>, create an <strong>HA VPN gateway</strong> in that same
-region and VPC. Record its interface 0 and interface 1 public IPs.</li>
-</ol>
+<p>The Cloud Router advertises only the workload subnet, never a default route.</p>
+<pre><code class="language-bash">gcloud compute routers create cr-vpn --network $NETWORK --region $REGION \
+  --asn 64514 --advertisement-mode custom --set-advertisement-ranges 10.40.1.0/24
+gcloud compute vpn-gateways create vpn-perimeter --network $NETWORK --region $REGION
+
+GCP_IP0=$(gcloud compute vpn-gateways describe vpn-perimeter --region $REGION \
+  --format=&#39;value(vpnInterfaces[0].ipAddress)&#39;)
+GCP_IP1=$(gcloud compute vpn-gateways describe vpn-perimeter --region $REGION \
+  --format=&#39;value(vpnInterfaces[1].ipAddress)&#39;)
+</code></pre>
+<p>Use global dynamic routing if remote routes must reach subnets in other
+regions (<code>gcloud compute networks update $NETWORK --bgp-routing-mode global</code>);
+otherwise plan regional route visibility explicitly.</p>
 <h2 id="3-create-the-aws-gateways-and-connections">3. Create the AWS gateways and connections</h2>
-<ol>
-<li>Create an AWS <strong>virtual private gateway</strong>, Amazon-side ASN <code>64512</code>, and
-attach it to the VPC.</li>
-<li>Create two <strong>customer gateways</strong>, one per Google HA VPN interface public IP,
-each with peer ASN <code>64514</code> and type <strong>ipsec.1</strong>.</li>
-<li>Create two <strong>Site-to-Site VPN connections</strong>, each with dynamic BGP routing
-to the virtual private gateway and one of the customer gateways. Each
-connection supplies two tunnels, for <strong>four tunnels total</strong>.</li>
-<li>Set the inside CIDRs from the table. Set <strong>IKEv2 only</strong>. Select <strong>one</strong>
-compatible Phase 1 and Phase 2 cipher suite, not AWS&#39;s entire default
-transform set: large IKE proposals can fragment, and Cloud VPN does not
-support fragmented IKE packets. For example, verify AES256 / SHA256 / DH14
-and AES256 / SHA256 / PFS14 against both providers&#39; current support.</li>
-<li>Generate a strong, distinct pre-shared key per tunnel and store it securely.
-Download the configurations securely; record the four outside IPs and BGP
-addresses. Do not commit keys/configuration downloads or expose them in
-screenshots, shell history or logs.</li>
-</ol>
+<p>One virtual private gateway, one customer gateway per Google interface IP, and
+one VPN connection per customer gateway: <strong>four tunnels in all</strong>. Each tunnel
+is limited to IKEv2 and <strong>one</strong> cipher suite rather than AWS&#39;s whole default
+set: large IKE proposals can fragment, and Cloud VPN does not support
+fragmented IKE packets.</p>
+<pre><code class="language-bash">VGW=$(aws ec2 create-vpn-gateway --type ipsec.1 --amazon-side-asn 64512 \
+  --query VpnGateway.VpnGatewayId --output text)
+aws ec2 attach-vpn-gateway --vpn-gateway-id $VGW --vpc-id $VPC_ID
+
+CGW0=$(aws ec2 create-customer-gateway --type ipsec.1 --ip-address $GCP_IP0 \
+  --bgp-asn 64514 --query CustomerGateway.CustomerGatewayId --output text)
+CGW1=$(aws ec2 create-customer-gateway --type ipsec.1 --ip-address $GCP_IP1 \
+  --bgp-asn 64514 --query CustomerGateway.CustomerGatewayId --output text)
+
+# Tunnel logs go to their own log group, kept 30 days.
+ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+aws logs create-log-group --log-group-name /perimeter/vpn
+aws logs put-retention-policy --log-group-name /perimeter/vpn --retention-in-days 30
+LOG_ARN=arn:aws:logs:$AWS_DEFAULT_REGION:$ACCOUNT_ID:log-group:/perimeter/vpn
+
+tunnel() {   # tunnel &lt;inside-cidr&gt; &lt;pre-shared-key&gt;
+  cat &lt;&lt;EOF
+{ &quot;TunnelInsideCidr&quot;: &quot;$1&quot;, &quot;PreSharedKey&quot;: &quot;$2&quot;,
+  &quot;IKEVersions&quot;: [{&quot;Value&quot;: &quot;ikev2&quot;}],
+  &quot;Phase1EncryptionAlgorithms&quot;: [{&quot;Value&quot;: &quot;AES256&quot;}],
+  &quot;Phase1IntegrityAlgorithms&quot;: [{&quot;Value&quot;: &quot;SHA2-256&quot;}],
+  &quot;Phase1DHGroupNumbers&quot;: [{&quot;Value&quot;: 14}],
+  &quot;Phase2EncryptionAlgorithms&quot;: [{&quot;Value&quot;: &quot;AES256&quot;}],
+  &quot;Phase2IntegrityAlgorithms&quot;: [{&quot;Value&quot;: &quot;SHA2-256&quot;}],
+  &quot;Phase2DHGroupNumbers&quot;: [{&quot;Value&quot;: 14}],
+  &quot;LogOptions&quot;: {&quot;CloudWatchLogOptions&quot;: {&quot;LogEnabled&quot;: true,
+    &quot;LogGroupArn&quot;: &quot;$LOG_ARN&quot;, &quot;LogOutputFormat&quot;: &quot;json&quot;}} }
+EOF
+}
+connection() {   # connection &lt;customer-gateway&gt; &lt;cidr-1&gt; &lt;key-1&gt; &lt;cidr-2&gt; &lt;key-2&gt;
+  cat &gt; vpn-options.json &lt;&lt;EOF
+{ &quot;StaticRoutesOnly&quot;: false,
+  &quot;TunnelOptions&quot;: [ $(tunnel $2 $3), $(tunnel $4 $5) ] }
+EOF
+  aws ec2 create-vpn-connection --type ipsec.1 --customer-gateway-id $1 \
+    --vpn-gateway-id $VGW --options file://vpn-options.json \
+    --query VpnConnection.VpnConnectionId --output text
+  rm vpn-options.json          # it holds the keys
+}
+VPN0=$(connection $CGW0 169.254.10.0/30 $PSK1 169.254.10.4/30 $PSK2)
+VPN1=$(connection $CGW1 169.254.11.0/30 $PSK3 169.254.11.4/30 $PSK4)
+aws ec2 wait vpn-connection-available --vpn-connection-ids $VPN0 $VPN1
+
+# The outside IP of each tunnel, looked up by its inside CIDR
+outside() {   # outside &lt;connection-id&gt; &lt;inside-cidr&gt;
+  aws ec2 describe-vpn-connections --vpn-connection-ids $1 --output text \
+    --query &quot;VpnConnections[0].Options.TunnelOptions[?TunnelInsideCidr==&#39;$2&#39;].OutsideIpAddress | [0]&quot;
+}
+AWS_IP1=$(outside $VPN0 169.254.10.0/30); AWS_IP2=$(outside $VPN0 169.254.10.4/30)
+AWS_IP3=$(outside $VPN1 169.254.11.0/30); AWS_IP4=$(outside $VPN1 169.254.11.4/30)
+</code></pre>
+<p>Whoever runs this needs the log-delivery permissions listed on AWS&#39;s
+<a href="https://docs.aws.amazon.com/vpn/latest/s2svpn/monitoring-logs.html">tunnel logging page</a>.
+Do not commit keys or configuration downloads, or expose them in screenshots,
+shell history or logs.</p>
 <h2 id="4-add-all-four-ha-vpn-tunnels-and-bgp-sessions">4. Add all four HA VPN tunnels and BGP sessions</h2>
-<ol>
-<li>In Google Cloud, create an <strong>external peer VPN gateway</strong> with
-<strong>four interfaces</strong>. Interface 0 is AWS connection 0 / tunnel 1, interface 1
-is connection 0 / tunnel 2, interface 2 is connection 1 / tunnel 1, and
-interface 3 is connection 1 / tunnel 2. Enter each AWS outside IP exactly.</li>
-<li>Create four HA VPN tunnels using IKEv2 and the matching pre-shared keys:
-HA VPN interface <strong>0</strong> connects to external peer interfaces <strong>0 and 1</strong>;
-HA VPN interface <strong>1</strong> connects to external peer interfaces <strong>2 and 3</strong>.</li>
-<li>Attach each tunnel to the Cloud Router. Add a router interface with its
-Cloud Router IP and /30 mask from the table, then a BGP peer using the
-corresponding AWS IP and peer ASN <code>64512</code>.</li>
-<li>Verify all four BGP sessions. Four configured tunnels provide redundant
-paths, not four-way load balancing through an AWS virtual private gateway.
-For AWS-side ECMP or hub-and-spoke transit, use a separately designed
-<strong>Transit Gateway</strong> topology, not an assumption that this VGW forwards
-traffic between other networks.</li>
-</ol>
+<p>The external peer gateway lists the four AWS outside IPs as interfaces 0 to 3.
+HA VPN interface <strong>0</strong> connects to peer interfaces <strong>0 and 1</strong> (AWS connection
+0); HA VPN interface <strong>1</strong> connects to peer interfaces <strong>2 and 3</strong> (connection
+1). The cipher flags pin the same suite as the AWS side; their values are
+case-sensitive and cannot be changed after the tunnel is created.</p>
+<pre><code class="language-bash">gcloud compute external-vpn-gateways create peer-aws \
+  --interfaces 0=$AWS_IP1,1=$AWS_IP2,2=$AWS_IP3,3=$AWS_IP4
+
+tunnel() {   # tunnel &lt;n&gt; &lt;peer-interface&gt; &lt;ha-vpn-interface&gt; &lt;key&gt; &lt;router-ip&gt; &lt;aws-bgp-ip&gt;
+  gcloud compute vpn-tunnels create tun-aws-$1 --region $REGION \
+    --vpn-gateway vpn-perimeter --interface $3 \
+    --peer-external-gateway peer-aws --peer-external-gateway-interface $2 \
+    --ike-version 2 --shared-secret &quot;$4&quot; --router cr-vpn \
+    --phase1-encryption AES-CBC-256 --phase1-integrity HMAC-SHA2-256-128 \
+    --phase1-prf PRF-HMAC-SHA2-256 --phase1-dh Group-14 \
+    --phase2-encryption AES-CBC-256 --phase2-integrity HMAC-SHA2-256-128 \
+    --phase2-pfs Group-14
+  gcloud compute routers add-interface cr-vpn --region $REGION \
+    --interface-name if-aws-$1 --vpn-tunnel tun-aws-$1 --ip-address $5 --mask-length 30
+  gcloud compute routers add-bgp-peer cr-vpn --region $REGION \
+    --peer-name aws-$1 --interface if-aws-$1 --peer-ip-address $6 --peer-asn 64512
+}
+tunnel 1 0 0 $PSK1 169.254.10.2 169.254.10.1
+tunnel 2 1 0 $PSK2 169.254.10.6 169.254.10.5
+tunnel 3 2 1 $PSK3 169.254.11.2 169.254.11.1
+tunnel 4 3 1 $PSK4 169.254.11.6 169.254.11.5
+unset PSK1 PSK2 PSK3 PSK4
+</code></pre>
+<p>The accepted cipher names are in Google&#39;s
+<a href="https://docs.cloud.google.com/network-connectivity/docs/vpn/concepts/supported-ike-ciphers">supported IKE ciphers</a>
+list. Four configured tunnels provide redundant paths, not four-way load
+balancing through an AWS virtual private gateway. For AWS-side ECMP or
+hub-and-spoke transit, use a separately designed <strong>Transit Gateway</strong> topology,
+not an assumption that this VGW forwards traffic between other networks.</p>
 <h2 id="5-limit-routes-firewall-rules-and-dns">5. Limit routes, firewall rules and DNS</h2>
+<pre><code class="language-bash"># AWS learns the Google range on only the route tables that need it
+aws ec2 enable-vgw-route-propagation --route-table-id &lt;aws-app-route-table&gt; --gateway-id $VGW
+
+# One narrow application rule each way. The admin allowlist is not touched.
+aws ec2 authorize-security-group-ingress --group-id &lt;aws-service-sg&gt; \
+  --protocol tcp --port 443 --cidr 10.40.1.0/24
+gcloud compute firewall-rules create allow-aws-app-https \
+  --network=$NETWORK --direction=INGRESS --action=ALLOW --rules=tcp:443 \
+  --source-ranges=10.0.1.0/24 --target-tags=perimeter --priority=900 --enable-logging
+# The baseline denies all egress, so calls towards AWS need their own allow.
+gcloud compute firewall-rules create allow-egress-aws-app \
+  --network=$NETWORK --direction=EGRESS --action=ALLOW --rules=tcp:443 \
+  --destination-ranges=10.0.1.0/24 --target-tags=perimeter --priority=900 --enable-logging
+</code></pre>
 <ul>
 <li>Enable VGW propagation on the required AWS workload route tables and confirm
 the Google workload prefix <code>10.40.1.0/24</code> is learned via the gateway.
@@ -175,9 +268,9 @@ visibility. Account for policy routes or inspection appliances on both ends.</li
 <li>Do not advertise or accept <code>0.0.0.0/0</code>. Limit advertised and imported prefixes
 with the supported route controls; verify the effective routes. No automatic
 transit through native VPC peering is provided.</li>
-<li>Add <strong>separate application rules</strong>, for example TCP 443 from <code>10.40.1.0/24</code>
+<li>The <strong>separate application rules</strong> above allow TCP 443 from <code>10.40.1.0/24</code>
 to the required AWS workload, and from <code>10.0.1.0/24</code> to the required Google
-workload. Scope AWS security groups/NACLs, Google firewall policy targets and
+workload. Scope AWS security groups/NACLs, Google firewall targets and
 Ubuntu <code>ufw</code>, including return traffic. Do not replace the known-network
 admin allowlist or allow all private ranges.</li>
 <li>For private DNS across clouds, deploy Route 53 Resolver inbound/outbound
@@ -191,22 +284,64 @@ Connect endpoints reachable. Check each service&#39;s hybrid-access support,
 endpoint settings, DNS, export of service ranges, authorization and VPC
 Service Controls ingress/egress policy. Keep managed services private.</li>
 </ul>
+<p>DNS forwarding in both directions: an inbound policy and a forwarding zone in
+Cloud DNS, an inbound and an outbound endpoint with a forward rule in Route 53
+Resolver. The Cloud Router also advertises Google&#39;s forwarding source range so
+AWS can answer it.</p>
+<pre><code class="language-bash"># Google Cloud: accept queries from AWS, and forward AWS private names to AWS
+gcloud dns policies create inbound-from-aws --networks=$NETWORK \
+  --description=&quot;Inbound forwarding for the AWS connection&quot; --enable-inbound-forwarding
+gcloud compute addresses list --filter=&#39;purpose = &quot;DNS_RESOLVER&quot;&#39; \
+  --format=&#39;csv(address, region, subnetwork)&#39;          # the inbound entry points
+gcloud dns managed-zones create fwd-aws --dns-name=&lt;aws-private-zone&gt;. \
+  --description=&quot;Forward AWS private names&quot; --visibility=private --networks=$NETWORK \
+  --forwarding-targets=&lt;route53-inbound-ip-1&gt;,&lt;route53-inbound-ip-2&gt;
+gcloud compute routers update cr-vpn --region $REGION \
+  --add-advertisement-ranges 35.199.192.0/19
+
+# AWS: forward Google private names to the Cloud DNS entry point
+OUT_EP=$(aws route53resolver create-resolver-endpoint --name perimeter-to-gcp \
+  --creator-request-id perimeter-out-1 --direction OUTBOUND \
+  --security-group-ids &lt;resolver-sg&gt; \
+  --ip-addresses SubnetId=&lt;subnet-a&gt; SubnetId=&lt;subnet-b&gt; \
+  --query ResolverEndpoint.Id --output text)
+RULE=$(aws route53resolver create-resolver-rule --name gcp-private-names \
+  --creator-request-id perimeter-rule-1 --rule-type FORWARD \
+  --domain-name &lt;gcp-private-zone&gt; --resolver-endpoint-id $OUT_EP \
+  --target-ips &quot;Ip=&lt;cloud-dns-inbound-ip&gt;&quot; \
+  --query ResolverRule.Id --output text)
+aws route53resolver associate-resolver-rule --resolver-rule-id $RULE --vpc-id $VPC_ID
+</code></pre>
+<p>Create the Route 53 inbound endpoint the same way as the outbound one, with
+<code>--direction INBOUND</code>; its two addresses are the forwarding targets above.</p>
 <h2 id="6-log-test-and-monitor">6. Log, test and monitor</h2>
+<p>The AWS tunnel logs were switched on with the connections in §3, and the two
+firewall rules in §5 log their decisions. Cloud VPN writes its own logs without
+being asked; route them to the baseline bucket so they are kept with the rest:</p>
+<pre><code class="language-bash">gcloud logging sinks create perimeter-vpn-logs \
+  &quot;logging.googleapis.com/projects/$PROJECT/locations/$REGION/buckets/perimeter-logs&quot; \
+  --log-filter=&#39;resource.type=&quot;vpn_gateway&quot; OR resource.type=&quot;gce_router&quot;&#39;
+</code></pre>
 <ol>
-<li>Enable AWS <strong>VPN tunnel logs</strong> on all four tunnels to CloudWatch with
+<li>Keep AWS <strong>VPN tunnel logs</strong> on for all four tunnels, in CloudWatch with
 30-day retention or your policy&#39;s required period. Retain VPC flow logs
 and CloudTrail from the baseline.</li>
 <li>Verify <strong>Cloud VPN logs and metrics</strong> and Cloud Router BGP status in Google
-Cloud. Route VPN logs to the baseline log bucket with 30-day retention or
-your policy&#39;s required period. Enable firewall-rule logging on the new
-allow/deny rules and retain subnet VPC Flow Logs and audit logs.</li>
+Cloud. The sink above routes VPN logs to the baseline log bucket, with
+30-day retention or your policy&#39;s required period. Keep firewall-rule
+logging on the new allow rules and retain subnet VPC Flow Logs and audit
+logs.</li>
 <li>Confirm delivery and limit log-reader permissions. Alert on tunnel/BGP loss
 and unexpected routes. Budget for gateway/tunnel hours, data transfer,
 DNS resolvers and log ingestion.</li>
 </ol>
-<pre><code class="language-bash">aws ec2 describe-vpn-connections --vpn-connection-ids &lt;vpn-connection-0&gt; &lt;vpn-connection-1&gt;
-gcloud compute vpn-tunnels list --filter=&quot;region:&lt;vpn-region&gt;&quot;
-gcloud compute routers get-status &lt;router-name&gt; --region=&lt;vpn-region&gt; --project=&lt;project-id&gt;
+<pre><code class="language-bash"># All four tunnels should report UP / ESTABLISHED, each with routes learned
+aws ec2 describe-vpn-connections --vpn-connection-ids $VPN0 $VPN1 --output table \
+  --query &#39;VpnConnections[].VgwTelemetry[].[OutsideIpAddress,Status,AcceptedRouteCount]&#39;
+gcloud compute vpn-tunnels list --filter=&quot;region:$REGION&quot; \
+  --format=&#39;table(name,status,detailedStatus)&#39;
+gcloud compute routers get-status cr-vpn --region=$REGION
+aws logs filter-log-events --log-group-name /perimeter/vpn --limit 10
 </code></pre>
 <ul>
 <li><input disabled="" type="checkbox"> Four tunnels and four BGP sessions are established; only expected prefixes are learned.</li>
@@ -217,11 +352,104 @@ gcloud compute routers get-status &lt;router-name&gt; --region=&lt;vpn-region&gt
 <li><input disabled="" type="checkbox"> Test large TLS transfers for MTU/MSS issues and confirm logs on both sides.</li>
 </ul>
 <h2 id="7-teardown">7. Teardown</h2>
-<p>Remove the application rules and DNS forwarding, withdraw advertisements and
-remote routes, then remove the four Google BGP peers/interfaces and VPN tunnels.
-Delete the external peer gateway and both AWS VPN connections and customer
-gateways. Delete routers, HA/VGW gateways and resolver endpoints only if
+<p>Remove the application rules and DNS forwarding first, then the tunnels, then
+the gateways. Delete routers, gateways and resolver endpoints only if they are
 dedicated to this connection. Preserve shared baselines and required logs.</p>
+<pre><code class="language-bash"># The application rules, DNS forwarding and the learned routes
+gcloud compute firewall-rules delete allow-aws-app-https allow-egress-aws-app -q
+aws ec2 revoke-security-group-ingress --group-id &lt;aws-service-sg&gt; \
+  --protocol tcp --port 443 --cidr 10.40.1.0/24
+aws ec2 disable-vgw-route-propagation --route-table-id &lt;aws-app-route-table&gt; --gateway-id $VGW
+gcloud dns managed-zones delete fwd-aws -q
+gcloud dns policies update inbound-from-aws --networks=&quot;&quot;
+gcloud dns policies delete inbound-from-aws -q
+gcloud logging sinks delete perimeter-vpn-logs -q
+
+# Google Cloud: BGP peers and interfaces, tunnels, then the gateways and router
+for N in 1 2 3 4; do
+  gcloud compute routers remove-bgp-peer cr-vpn --region $REGION --peer-name aws-$N
+  gcloud compute routers remove-interface cr-vpn --region $REGION --interface-name if-aws-$N
+  gcloud compute vpn-tunnels delete tun-aws-$N --region $REGION -q
+done
+gcloud compute external-vpn-gateways delete peer-aws -q
+gcloud compute vpn-gateways delete vpn-perimeter --region $REGION -q
+gcloud compute routers delete cr-vpn --region $REGION -q
+
+# AWS: connections, customer gateways, then the virtual private gateway
+aws ec2 delete-vpn-connection --vpn-connection-id $VPN0
+aws ec2 delete-vpn-connection --vpn-connection-id $VPN1
+aws ec2 wait vpn-connection-deleted --vpn-connection-ids $VPN0 $VPN1
+aws ec2 delete-customer-gateway --customer-gateway-id $CGW0
+aws ec2 delete-customer-gateway --customer-gateway-id $CGW1
+aws ec2 detach-vpn-gateway --vpn-gateway-id $VGW --vpc-id $VPC_ID
+aws ec2 delete-vpn-gateway --vpn-gateway-id $VGW
+</code></pre>
+<p>The <code>/perimeter/vpn</code> log group stays until you delete it. Keep it for as long
+as your retention decision requires.</p>
+<h2 id="doing-it-by-hand-consoles">Doing it by hand (consoles)</h2>
+<h3 id="a-google-clouds-gateway-and-router">A. Google Cloud&#39;s gateway and router</h3>
+<ol>
+<li>In <strong>VPC network</strong>, select the custom-mode VPC and its non-overlapping
+subnet. Use global dynamic routing if remote routes must reach subnets in
+other regions; otherwise explicitly plan regional route visibility.</li>
+<li>In <strong>Cloud Routers</strong>, create a router in the VPN region, attached to this
+VPC, with ASN <code>64514</code>. Use <strong>custom advertisements</strong> for only the required
+local subnet ranges, initially <code>10.40.1.0/24</code>; do not advertise a default.</li>
+<li>In <strong>Hybrid Connectivity &gt; VPN</strong>, create an <strong>HA VPN gateway</strong> in that same
+region and VPC. Record its interface 0 and interface 1 public IPs.</li>
+</ol>
+<h3 id="b-the-aws-gateways-and-connections">B. The AWS gateways and connections</h3>
+<ol start="4">
+<li>Create an AWS <strong>virtual private gateway</strong>, Amazon-side ASN <code>64512</code>, and
+attach it to the VPC.</li>
+<li>Create two <strong>customer gateways</strong>, one per Google HA VPN interface public IP,
+each with peer ASN <code>64514</code> and type <strong>ipsec.1</strong>.</li>
+<li>Create two <strong>Site-to-Site VPN connections</strong>, each with dynamic BGP routing
+to the virtual private gateway and one of the customer gateways. Each
+connection supplies two tunnels, for <strong>four tunnels total</strong>.</li>
+<li>Set the inside CIDRs from the table. Set <strong>IKEv2 only</strong>. Select <strong>one</strong>
+compatible Phase 1 and Phase 2 cipher suite, not AWS&#39;s entire default
+transform set. For example, verify AES256 / SHA256 / DH14 and
+AES256 / SHA256 / PFS14 against both providers&#39; current support.</li>
+<li>Generate a strong, distinct pre-shared key per tunnel and store it securely.
+Under <strong>Tunnel details ▸ Edit</strong>, enable <strong>tunnel activity logs</strong> to a
+CloudWatch log group with 30-day retention. Download the configurations
+securely; record the four outside IPs and BGP addresses.</li>
+</ol>
+<h3 id="c-the-ha-vpn-tunnels-and-bgp-sessions">C. The HA VPN tunnels and BGP sessions</h3>
+<ol start="9">
+<li>In Google Cloud, create an <strong>external peer VPN gateway</strong> with
+<strong>four interfaces</strong>. Interface 0 is AWS connection 0 / tunnel 1, interface 1
+is connection 0 / tunnel 2, interface 2 is connection 1 / tunnel 1, and
+interface 3 is connection 1 / tunnel 2. Enter each AWS outside IP exactly.</li>
+<li>Create four HA VPN tunnels using IKEv2 and the matching pre-shared keys:
+HA VPN interface <strong>0</strong> connects to external peer interfaces <strong>0 and 1</strong>;
+HA VPN interface <strong>1</strong> connects to external peer interfaces <strong>2 and 3</strong>.</li>
+<li>Attach each tunnel to the Cloud Router. Add a router interface with its
+Cloud Router IP and /30 mask from the table, then a BGP peer using the
+corresponding AWS IP and peer ASN <code>64512</code>.</li>
+<li>Verify all four BGP sessions.</li>
+</ol>
+<h3 id="d-routes-rules-dns-and-logs">D. Routes, rules, DNS and logs</h3>
+<ol start="13">
+<li><strong>VPC ▸ Route tables ▸</strong> the workload route table <strong>▸ Route propagation</strong> →
+enable propagation for the virtual private gateway.</li>
+<li>Add the application rules from <a href="#5-limit-routes-firewall-rules-and-dns">§5</a>:
+one inbound rule on the AWS service&#39;s <strong>security group</strong>; in Google Cloud
+<strong>VPC network ▸ Firewall</strong>, one ingress and one egress rule for target tag
+<code>perimeter</code>, with <strong>Logs: On</strong>.</li>
+<li>Set up DNS forwarding in <strong>Route 53 ▸ Resolver</strong> and <strong>Cloud DNS</strong> (a
+forwarding zone and an inbound server policy), following the bullets in §5.</li>
+<li><strong>Logging ▸ Log Router ▸ Create sink</strong> → the filter from
+<a href="#6-log-test-and-monitor">§6</a>, destination the <code>perimeter-logs</code> bucket.</li>
+</ol>
+<h3 id="e-teardown">E. Teardown</h3>
+<ol start="17">
+<li>Delete in the order of <a href="#7-teardown">§7</a>: the rules and DNS forwarding, the
+four Google BGP sessions and tunnels, the external peer gateway, HA VPN
+gateway and Cloud Router, then the two AWS VPN connections, the customer
+gateways and the virtual private gateway.</li>
+</ol>
 <h2 id="official-walkthroughs">Official walkthroughs</h2>
 <ul>
 <li><a href="https://docs.cloud.google.com/network-connectivity/docs/vpn/tutorials/create-ha-vpn-connections-google-cloud-aws">Google: HA VPN between Google Cloud and AWS</a></li>

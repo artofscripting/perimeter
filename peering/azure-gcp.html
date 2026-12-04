@@ -48,6 +48,11 @@ or rebuild the networks/subnets to use a non-overlapping plan first. The
 examples below reserve <code>10.20.0.0/16</code> for Azure and <code>10.40.0.0/16</code> for Google
 Cloud. Editing a route, an allowlist or the diagram does not renumber resources.</p>
 </blockquote>
+<blockquote>
+<p><strong>No CLI access?</strong> Every step below has a click-by-click equivalent in
+<a href="#doing-it-by-hand-consoles">Doing it by hand (consoles)</a>. Two Azure settings
+have no CLI option and are portal steps either way; they are marked.</p>
+</blockquote>
 <h2 id="connection-diagram">Connection diagram</h2>
 <figure class="diagram"><img class="diagram-light" src="azure-gcp.svg" alt="Azure + Google Cloud peering: architecture diagram. A text version follows."><img class="diagram-dark" src="azure-gcp-dark.svg" alt="Azure + Google Cloud peering: architecture diagram. A text version follows."></figure>
 <h2 id="1-reserve-addresses-and-asns">1. Reserve addresses and ASNs</h2>
@@ -113,7 +118,243 @@ and logging-configuration permissions.</p>
 </tbody></table>
 <p>Azure APIPA BGP addresses must use <code>169.254.21.*</code> or <code>169.254.22.*</code>;
 the tunnel /30 ranges must be unused across all connected Cloud Routers.</p>
+<p>The commands use these names, which match the <a href="../azure/">Azure</a> and
+<a href="../gcp/">Google Cloud</a> baselines; change them if yours differ.</p>
+<pre><code class="language-bash">LOCATION=eastus; RG=rg-perimeter
+export PROJECT=perimeter-prod REGION=us-central1
+gcloud config set project $PROJECT
+VNET=vnet-perimeter            # the Azure VNet, already readdressed
+NETWORK=net-perimeter          # the Google Cloud VPC, already readdressed
+
+# One pre-shared key per tunnel. Store them in a secrets manager; here they
+# exist only as shell variables.
+PSK1=k$(openssl rand -hex 24); PSK2=k$(openssl rand -hex 24)
+</code></pre>
 <h2 id="2-create-the-azure-gateway">2. Create the Azure gateway</h2>
+<p>An active-active, zone-redundant, route-based gateway with BGP. Passing two
+public IPs is what makes it active-active.</p>
+<pre><code class="language-bash">az network vnet subnet create -g $RG --vnet-name $VNET -n GatewaySubnet \
+  --address-prefixes 10.20.255.0/27
+for N in 0 1; do
+  az network public-ip create -g $RG -n pip-vpn-$N -l $LOCATION \
+    --sku Standard --allocation-method Static --zone 1 2 3
+done
+
+# Takes 30 to 45 minutes.
+az network vnet-gateway create -g $RG -n vgw-perimeter -l $LOCATION --vnet $VNET \
+  --public-ip-addresses pip-vpn-0 pip-vpn-1 --gateway-type Vpn --vpn-type RouteBased \
+  --sku VpnGw2AZ --vpn-gateway-generation Generation2 --asn 65515
+
+AZ_IP0=$(az network public-ip show -g $RG -n pip-vpn-0 --query ipAddress -o tsv)
+AZ_IP1=$(az network public-ip show -g $RG -n pip-vpn-1 --query ipAddress -o tsv)
+</code></pre>
+<p>Do not attach an NSG or a default-route UDR to <code>GatewaySubnet</code>.</p>
+<blockquote>
+<p><strong>Portal step: custom APIPA addresses.</strong> The Azure CLI has no option for
+these. In <strong>Virtual network gateways ▸ vgw-perimeter ▸ Configuration</strong>, add
+custom Azure APIPA BGP address <code>169.254.21.1</code> to instance 0 and
+<code>169.254.22.1</code> to instance 1, then <strong>Save</strong>. The same page shows which public
+IP belongs to which instance: <code>AZ_IP0</code> must be instance 0&#39;s.</p>
+</blockquote>
+<h2 id="3-create-google-clouds-ha-vpn">3. Create Google Cloud&#39;s HA VPN</h2>
+<p>A Cloud Router that advertises only the workload subnet, an HA VPN gateway, an
+external peer gateway holding the two Azure public IPs, and one tunnel per
+interface. The cipher flags pin one suite; their values are case-sensitive and
+cannot be changed after the tunnel is created.</p>
+<pre><code class="language-bash">gcloud compute routers create cr-vpn --network $NETWORK --region $REGION \
+  --asn 64514 --advertisement-mode custom --set-advertisement-ranges 10.40.1.0/24
+gcloud compute vpn-gateways create vpn-perimeter --network $NETWORK --region $REGION
+GCP_IP0=$(gcloud compute vpn-gateways describe vpn-perimeter --region $REGION \
+  --format=&#39;value(vpnInterfaces[0].ipAddress)&#39;)
+GCP_IP1=$(gcloud compute vpn-gateways describe vpn-perimeter --region $REGION \
+  --format=&#39;value(vpnInterfaces[1].ipAddress)&#39;)
+
+gcloud compute external-vpn-gateways create peer-azure --interfaces 0=$AZ_IP0,1=$AZ_IP1
+
+tunnel() {   # tunnel &lt;interface&gt; &lt;key&gt; &lt;router-ip&gt; &lt;azure-bgp-ip&gt;
+  gcloud compute vpn-tunnels create tun-azure-$1 --region $REGION \
+    --vpn-gateway vpn-perimeter --interface $1 \
+    --peer-external-gateway peer-azure --peer-external-gateway-interface $1 \
+    --ike-version 2 --shared-secret &quot;$2&quot; --router cr-vpn \
+    --phase1-encryption AES-CBC-256 --phase1-integrity HMAC-SHA2-256-128 \
+    --phase1-prf PRF-HMAC-SHA2-256 --phase1-dh Group-14 \
+    --phase2-encryption AES-CBC-256 --phase2-integrity HMAC-SHA2-256-128 \
+    --phase2-pfs Group-14
+  gcloud compute routers add-interface cr-vpn --region $REGION \
+    --interface-name if-azure-$1 --vpn-tunnel tun-azure-$1 --ip-address $3 --mask-length 30
+  gcloud compute routers add-bgp-peer cr-vpn --region $REGION \
+    --peer-name azure-$1 --interface if-azure-$1 --peer-ip-address $4 --peer-asn 65515
+}
+tunnel 0 $PSK1 169.254.21.2 169.254.21.1
+tunnel 1 $PSK2 169.254.22.2 169.254.22.1
+</code></pre>
+<p>Choose global dynamic routing if learned routes must be visible to subnets
+outside this region (<code>gcloud compute networks update $NETWORK --bgp-routing-mode global</code>).
+The accepted cipher names are in Google&#39;s
+<a href="https://docs.cloud.google.com/network-connectivity/docs/vpn/concepts/supported-ike-ciphers">supported IKE ciphers</a>
+list.</p>
+<h2 id="4-finish-the-azure-connections">4. Finish the Azure connections</h2>
+<p>One local network gateway and one connection per Google interface, with the
+same cipher suite.</p>
+<pre><code class="language-bash">connect() {   # connect &lt;n&gt; &lt;google-interface-ip&gt; &lt;google-bgp-address&gt; &lt;pre-shared-key&gt;
+  az network local-gateway create -g $RG -n lng-gcp-$1 -l $LOCATION \
+    --gateway-ip-address $2 --asn 64514 --bgp-peering-address $3
+  az network vpn-connection create -g $RG -n cn-gcp-$1 -l $LOCATION \
+    --vnet-gateway1 vgw-perimeter --local-gateway2 lng-gcp-$1 \
+    --shared-key &quot;$4&quot; --enable-bgp
+  az network vpn-connection ipsec-policy add -g $RG --connection-name cn-gcp-$1 \
+    --ike-encryption AES256 --ike-integrity SHA256 --dh-group DHGroup14 \
+    --ipsec-encryption AES256 --ipsec-integrity SHA256 --pfs-group PFS2048 \
+    --sa-lifetime 3600 --sa-max-size 102400000
+}
+connect 0 $GCP_IP0 169.254.21.2 $PSK1
+connect 1 $GCP_IP1 169.254.22.2 $PSK2
+unset PSK1 PSK2
+</code></pre>
+<blockquote>
+<p><strong>Portal step: each connection&#39;s custom BGP address.</strong> This has no CLI
+option either. In each connection&#39;s <strong>Configuration</strong>, turn on <strong>Enable
+Custom BGP Addresses</strong> and pick <code>169.254.21.1</code> for <code>cn-gcp-0</code> and
+<code>169.254.22.1</code> for <code>cn-gcp-1</code>, following the official interoperability
+walkthrough. Do not reuse the first custom address for both connections.</p>
+</blockquote>
+<p>Store keys securely, never in the repository, screenshots, shell history or
+logs. This design uses <strong>two Google HA VPN tunnels</strong>, one on each interface,
+unlike AWS&#39;s four-tunnel mapping. Availability depends on both providers&#39;
+complete topology, configuration and service terms, not just tunnel count.</p>
+<h2 id="5-restrict-routes-application-access-and-dns">5. Restrict routes, application access and DNS</h2>
+<pre><code class="language-bash"># One narrow application rule each way. The admin allowlists are not touched.
+az network nsg rule create -g $RG --nsg-name nsg-app -n allow-gcp-app-https \
+  --priority 210 --direction Inbound --access Allow --protocol Tcp \
+  --source-address-prefixes 10.40.1.0/24 --destination-port-ranges 443
+gcloud compute firewall-rules create allow-azure-app-https \
+  --network=$NETWORK --direction=INGRESS --action=ALLOW --rules=tcp:443 \
+  --source-ranges=10.20.1.0/24 --target-tags=perimeter --priority=900 --enable-logging
+# The baseline denies all egress, so calls towards Azure need their own allow.
+gcloud compute firewall-rules create allow-egress-azure-app \
+  --network=$NETWORK --direction=EGRESS --action=ALLOW --rules=tcp:443 \
+  --destination-ranges=10.20.1.0/24 --target-tags=perimeter --priority=900 --enable-logging
+
+# What each side learned from the other
+az network vnet-gateway list-learned-routes -g $RG -n vgw-perimeter -o table
+gcloud compute routers get-status cr-vpn --region=$REGION
+</code></pre>
+<ul>
+<li>Verify Azure workload effective routes learn <code>10.40.1.0/24</code> from BGP and
+Cloud Router learns the expected Azure prefixes. Check regional/global
+route visibility, route propagation and any UDRs or inspection appliances.</li>
+<li>Do not advertise or accept an internet default route. Review advertised and
+learned prefixes and apply supported route controls. Neither native VNet
+peering nor VPC peering makes this connection automatically transitive.</li>
+<li>Keep the office/admin allowlist separate. The rules above allow TCP 443 from
+<code>10.40.1.0/24</code> to only the required Azure workload and from <code>10.20.1.0/24</code>
+to only the required Google workload. Apply narrow NSG, Google firewall
+and Ubuntu <code>ufw</code> rules, including return paths. Do not open all
+private ranges or grant remote networks administrative access.</li>
+<li>For private DNS, use <strong>Azure DNS Private Resolver</strong> and <strong>Cloud DNS inbound
+forwarding/outbound forwarding zones</strong>, with linked private zones and
+suffix-specific rules. Allow TCP/UDP 53 only for resolver paths. Cloud DNS
+outbound forwarding requires a return route for its documented
+<code>35.199.192.0/19</code> source range; follow the forwarding-target requirements.</li>
+<li>VPN connectivity does not automatically export Google Private Service Access
+ranges or authorize Private Service Connect/Azure Private Endpoints.
+Configure supported hybrid endpoint access, DNS, IAM and any VPC Service
+Controls policies separately; keep public service access disabled.</li>
+</ul>
+<p>The Google half of the DNS forwarding is below. The Azure half (DNS Private
+Resolver, its endpoints and a forwarding ruleset) is in
+<a href="https://learn.microsoft.com/en-us/azure/dns/dns-private-resolver-get-started-portal">Microsoft&#39;s resolver quickstart</a>.</p>
+<pre><code class="language-bash">gcloud dns policies create inbound-from-azure --networks=$NETWORK \
+  --description=&quot;Inbound forwarding for the Azure connection&quot; --enable-inbound-forwarding
+gcloud compute addresses list --filter=&#39;purpose = &quot;DNS_RESOLVER&quot;&#39; \
+  --format=&#39;csv(address, region, subnetwork)&#39;          # the inbound entry points
+gcloud dns managed-zones create fwd-azure --dns-name=&lt;azure-private-zone&gt;. \
+  --description=&quot;Forward Azure private names&quot; --visibility=private --networks=$NETWORK \
+  --forwarding-targets=&lt;azure-resolver-inbound-ip&gt;
+gcloud compute routers update cr-vpn --region $REGION \
+  --add-advertisement-ranges 35.199.192.0/19
+</code></pre>
+<h2 id="6-enable-logs-and-verify">6. Enable logs and verify</h2>
+<p>The two Google firewall rules in §5 log their decisions. Send the Azure
+gateway&#39;s diagnostics to the baseline workspace, and route Cloud VPN&#39;s logs to
+the baseline bucket:</p>
+<pre><code class="language-bash">GW_ID=$(az network vnet-gateway show -g $RG -n vgw-perimeter --query id -o tsv)
+LAW_ID=$(az monitor log-analytics workspace show -g $RG -n log-perimeter --query id -o tsv)
+az monitor diagnostic-settings create --name perimeter-vpn-logs \
+  --resource &quot;$GW_ID&quot; --workspace &quot;$LAW_ID&quot; \
+  --logs &#39;[{&quot;category&quot;:&quot;GatewayDiagnosticLog&quot;,&quot;enabled&quot;:true},{&quot;category&quot;:&quot;TunnelDiagnosticLog&quot;,&quot;enabled&quot;:true},{&quot;category&quot;:&quot;RouteDiagnosticLog&quot;,&quot;enabled&quot;:true},{&quot;category&quot;:&quot;IKEDiagnosticLog&quot;,&quot;enabled&quot;:true}]&#39;
+
+gcloud logging sinks create perimeter-vpn-logs \
+  &quot;logging.googleapis.com/projects/$PROJECT/locations/$REGION/buckets/perimeter-logs&quot; \
+  --log-filter=&#39;resource.type=&quot;vpn_gateway&quot; OR resource.type=&quot;gce_router&quot;&#39;
+</code></pre>
+<ol>
+<li>Keep Azure VPN Gateway <strong>Diagnostic settings</strong> pointed at Log Analytics
+with the gateway, tunnel, route and IKE categories. Retain 30 days or your
+policy&#39;s period. Keep baseline Activity Log export and VNet flow logs
+enabled.</li>
+<li>Verify Google <strong>Cloud VPN logs/metrics</strong> and Cloud Router BGP status.
+The sink above routes VPN logs to the baseline log bucket, with 30-day
+retention or your policy&#39;s period; keep firewall logging on the new rules
+and retain VPC Flow Logs and audit logs.</li>
+<li>Confirm delivery and restrict log readers. Alert on tunnel/BGP loss and
+unexpected routes. Budget for gateways, tunnel hours, data transfer, DNS
+resolvers and logs.</li>
+</ol>
+<pre><code class="language-bash"># Both tunnels should report Connected / ESTABLISHED, with routes learned
+for N in 0 1; do
+  az network vpn-connection show -g $RG -n cn-gcp-$N --query connectionStatus -o tsv
+done
+az network vnet-gateway list-bgp-peer-status -g $RG -n vgw-perimeter -o table
+az network vnet-gateway list-learned-routes -g $RG -n vgw-perimeter -o table
+gcloud compute vpn-tunnels list --filter=&quot;region:$REGION&quot; \
+  --format=&#39;table(name,status,detailedStatus)&#39;
+gcloud compute routers get-status cr-vpn --region=$REGION
+</code></pre>
+<ul>
+<li><input disabled="" type="checkbox"> Both HA VPN tunnels and BGP sessions are established; only expected prefixes are learned.</li>
+<li><input disabled="" type="checkbox"> A listening TCP 443 application works over private IPs in both directions.</li>
+<li><input disabled="" type="checkbox"> An unauthorized source/port is denied; workloads retain private-only addresses.</li>
+<li><input disabled="" type="checkbox"> Private DNS and endpoint authorization work independently of tunnel health.</li>
+<li><input disabled="" type="checkbox"> Disable one tunnel at a time during maintenance and verify application recovery.</li>
+<li><input disabled="" type="checkbox"> Test large TLS transfers for MTU/MSS issues and confirm logs on both sides.</li>
+</ul>
+<h2 id="7-teardown">7. Teardown</h2>
+<p>Remove the application rules and DNS forwarding first, then the connections and
+tunnels, then the gateways. Delete gateways, the Cloud Router, public IPs and
+resolver endpoints only if this connection owns them. Keep shared baselines,
+allowlists and required audit logs.</p>
+<pre><code class="language-bash"># The application rules, DNS forwarding and the log sink
+az network nsg rule delete -g $RG --nsg-name nsg-app -n allow-gcp-app-https
+gcloud compute firewall-rules delete allow-azure-app-https allow-egress-azure-app -q
+gcloud dns managed-zones delete fwd-azure -q
+gcloud dns policies update inbound-from-azure --networks=&quot;&quot;
+gcloud dns policies delete inbound-from-azure -q
+gcloud logging sinks delete perimeter-vpn-logs -q
+
+# Azure: connections and local network gateways, then the gateway and its addresses
+for N in 0 1; do
+  az network vpn-connection delete -g $RG -n cn-gcp-$N
+  az network local-gateway delete -g $RG -n lng-gcp-$N
+done
+az monitor diagnostic-settings delete --name perimeter-vpn-logs --resource &quot;$GW_ID&quot;
+az network vnet-gateway delete -g $RG -n vgw-perimeter
+az network public-ip delete -g $RG -n pip-vpn-0
+az network public-ip delete -g $RG -n pip-vpn-1
+az network vnet subnet delete -g $RG --vnet-name $VNET -n GatewaySubnet
+
+# Google Cloud: BGP peers and interfaces, tunnels, then the gateways and router
+for N in 0 1; do
+  gcloud compute routers remove-bgp-peer cr-vpn --region $REGION --peer-name azure-$N
+  gcloud compute routers remove-interface cr-vpn --region $REGION --interface-name if-azure-$N
+  gcloud compute vpn-tunnels delete tun-azure-$N --region $REGION -q
+done
+gcloud compute external-vpn-gateways delete peer-azure -q
+gcloud compute vpn-gateways delete vpn-perimeter --region $REGION -q
+gcloud compute routers delete cr-vpn --region $REGION -q
+</code></pre>
+<h2 id="doing-it-by-hand-consoles">Doing it by hand (consoles)</h2>
+<h3 id="a-the-azure-gateway">A. The Azure gateway</h3>
 <ol>
 <li>Add <strong>GatewaySubnet</strong>, <code>10.20.255.0/27</code>, to the selected non-overlapping
 VNet. Do not attach an NSG or a default-route UDR to the gateway subnet.</li>
@@ -124,8 +365,8 @@ settings. Allocate two <strong>Standard, static</strong> public IPs.</li>
 <code>169.254.21.1</code> on instance 0 and <code>169.254.22.1</code> on instance 1.</li>
 <li>Record the two public IPs and their instance mapping.</li>
 </ol>
-<h2 id="3-create-google-clouds-ha-vpn">3. Create Google Cloud&#39;s HA VPN</h2>
-<ol>
+<h3 id="b-google-clouds-ha-vpn">B. Google Cloud&#39;s HA VPN</h3>
+<ol start="5">
 <li>Create a <strong>Cloud Router</strong> in the selected VPC and VPN region, ASN <code>64514</code>.
 Use custom advertisements for required local subnet ranges, initially
 <code>10.40.1.0/24</code>, not <code>0.0.0.0/0</code>. Choose global dynamic routing if learned
@@ -142,8 +383,8 @@ interface <code>169.254.21.2/30</code> and BGP peer <code>169.254.21.1</code>, A
 For tunnel 1, use router interface <code>169.254.22.2/30</code> and peer
 <code>169.254.22.1</code>, ASN <code>65515</code>.</li>
 </ol>
-<h2 id="4-finish-the-azure-connections">4. Finish the Azure connections</h2>
-<ol>
+<h3 id="c-the-azure-connections">C. The Azure connections</h3>
+<ol start="10">
 <li>Create two <strong>Local network gateways</strong>, pointing to the two Google HA VPN
 public IPs. Enable BGP with peer ASN <code>64514</code> and respective Google BGP
 addresses <code>169.254.21.2</code> and <code>169.254.22.2</code>.</li>
@@ -155,68 +396,28 @@ interoperability walkthrough. Do not reuse the first custom address for
 both connections.</li>
 <li>Match IKEv2/IPsec policies on both sides. One compatible example is Phase 1
 AES256 / SHA256 / DH14 and Phase 2 AES256 / SHA256 / PFS14; check current
-gateway support. Store keys securely, never in the repository, screenshots,
-shell history or logs.</li>
-<li>This design uses <strong>two Google HA VPN tunnels</strong>, one on each interface,
-unlike AWS&#39;s four-tunnel mapping. Availability depends on both providers&#39;
-complete topology, configuration and service terms, not just tunnel count.</li>
+gateway support.</li>
 </ol>
-<h2 id="5-restrict-routes-application-access-and-dns">5. Restrict routes, application access and DNS</h2>
-<ul>
-<li>Verify Azure workload effective routes learn <code>10.40.1.0/24</code> from BGP and
-Cloud Router learns the expected Azure prefixes. Check regional/global
-route visibility, route propagation and any UDRs or inspection appliances.</li>
-<li>Do not advertise or accept an internet default route. Review advertised and
-learned prefixes and apply supported route controls. Neither native VNet
-peering nor VPC peering makes this connection automatically transitive.</li>
-<li>Keep the office/admin allowlist separate. For example, add TCP 443 from
-<code>10.40.1.0/24</code> to only the required Azure workload and from <code>10.20.1.0/24</code>
-to only the required Google workload. Apply narrow NSG, Google firewall
-policy and Ubuntu <code>ufw</code> rules, including return paths. Do not open all
-private ranges or grant remote networks administrative access.</li>
-<li>For private DNS, use <strong>Azure DNS Private Resolver</strong> and <strong>Cloud DNS inbound
-forwarding/outbound forwarding zones</strong>, with linked private zones and
-suffix-specific rules. Allow TCP/UDP 53 only for resolver paths. Cloud DNS
-outbound forwarding requires a return route for its documented
-<code>35.199.192.0/19</code> source range; follow the forwarding-target requirements.</li>
-<li>VPN connectivity does not automatically export Google Private Service Access
-ranges or authorize Private Service Connect/Azure Private Endpoints.
-Configure supported hybrid endpoint access, DNS, IAM and any VPC Service
-Controls policies separately; keep public service access disabled.</li>
-</ul>
-<h2 id="6-enable-logs-and-verify">6. Enable logs and verify</h2>
-<ol>
-<li>Enable Azure VPN Gateway <strong>Diagnostic settings</strong> to Log Analytics for the
-available gateway, tunnel, route and IKE diagnostic categories. Retain
-30 days or your policy&#39;s period. Keep baseline Activity Log export and
-VNet flow logs enabled.</li>
-<li>Verify Google <strong>Cloud VPN logs/metrics</strong> and Cloud Router BGP status.
-Route VPN logs to the baseline log bucket with 30-day retention or your
-policy&#39;s period; enable firewall logging for the new rules and retain
-VPC Flow Logs and audit logs.</li>
-<li>Confirm delivery and restrict log readers. Alert on tunnel/BGP loss and
-unexpected routes. Budget for gateways, tunnel hours, data transfer, DNS
-resolvers and logs.</li>
+<h3 id="d-routes-rules-dns-and-logs">D. Routes, rules, DNS and logs</h3>
+<ol start="14">
+<li>Add the application rules from <a href="#5-restrict-routes-application-access-and-dns">§5</a>:
+one inbound rule on the Azure <strong>network security group</strong> <code>nsg-app</code>; in
+Google Cloud <strong>VPC network ▸ Firewall</strong>, one ingress and one egress rule
+for target tag <code>perimeter</code>, with <strong>Logs: On</strong>.</li>
+<li>Set up DNS forwarding in <strong>DNS private resolvers</strong> and <strong>Cloud DNS</strong> (a
+forwarding zone and an inbound server policy), following the bullets in §5.</li>
+<li><strong>vgw-perimeter ▸ Monitoring ▸ Diagnostic settings ▸ Add</strong> → the gateway,
+tunnel, route and IKE log categories, sent to <code>log-perimeter</code>.
+<strong>Logging ▸ Log Router ▸ Create sink</strong> → the filter from
+<a href="#6-enable-logs-and-verify">§6</a>, destination the <code>perimeter-logs</code> bucket.</li>
 </ol>
-<pre><code class="language-bash">az network vpn-connection show --resource-group &lt;resource-group&gt; --name &lt;connection-name&gt;
-az network vnet-gateway list-learned-routes --resource-group &lt;resource-group&gt; --name &lt;gateway-name&gt;
-gcloud compute vpn-tunnels list --filter=&quot;region:&lt;vpn-region&gt;&quot;
-gcloud compute routers get-status &lt;router-name&gt; --region=&lt;vpn-region&gt; --project=&lt;project-id&gt;
-</code></pre>
-<ul>
-<li><input disabled="" type="checkbox"> Both HA VPN tunnels and BGP sessions are established; only expected prefixes are learned.</li>
-<li><input disabled="" type="checkbox"> A listening TCP 443 application works over private IPs in both directions.</li>
-<li><input disabled="" type="checkbox"> An unauthorized source/port is denied; workloads retain private-only addresses.</li>
-<li><input disabled="" type="checkbox"> Private DNS and endpoint authorization work independently of tunnel health.</li>
-<li><input disabled="" type="checkbox"> Disable one tunnel at a time during maintenance and verify application recovery.</li>
-<li><input disabled="" type="checkbox"> Test large TLS transfers for MTU/MSS issues and confirm logs on both sides.</li>
-</ul>
-<h2 id="7-teardown">7. Teardown</h2>
-<p>Remove added application rules, DNS forwarding and remote route advertisements.
-Delete the two Azure connections and local network gateways, Google BGP
-peers/interfaces and tunnels, then the external peer gateway. Delete gateways,
-Cloud Router, dedicated public IPs and resolver endpoints only if owned by this
-connection. Keep shared baselines, allowlists and required audit logs.</p>
+<h3 id="e-teardown">E. Teardown</h3>
+<ol start="17">
+<li>Delete in the order of <a href="#7-teardown">§7</a>: the rules and DNS forwarding, the
+two Azure connections and local network gateways, the Azure gateway and
+its public IPs, then the Google BGP sessions and tunnels, the external
+peer gateway, HA VPN gateway and Cloud Router.</li>
+</ol>
 <h2 id="official-walkthroughs">Official walkthroughs</h2>
 <ul>
 <li><a href="https://docs.cloud.google.com/network-connectivity/docs/vpn/tutorials/create-ha-vpn-connections-google-cloud-azure">Google: HA VPN between Google Cloud and Azure</a></li>
