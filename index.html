@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Perimeter — Locked-down cloud reference architectures</title>
+  <meta name="description" content="Reference guides for a locked-down cloud environment on AWS, Azure and GCP: one VPC for all assets, access restricted to a known IP allowlist, services reached over private endpoints.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%232563eb'/><path d='M50 16 L80 28 V52 C80 72 66 82 50 86 C34 82 20 72 20 52 V28 Z' fill='none' stroke='white' stroke-width='7' stroke-linejoin='round'/></svg>">
+  <link rel="stylesheet" href="assets/styles.css">
+  <!-- code highlighting themes: auto light/dark -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css" media="(prefers-color-scheme: light)">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css" media="(prefers-color-scheme: dark)">
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <div class="brand">Peri<span>meter</span></div>
+      <nav class="site-nav">
+        <a href="#overview" class="hide-sm">Overview</a>
+        <a href="#aws">AWS</a>
+        <a href="#azure">Azure</a>
+        <a href="#gcp">GCP</a>
+        <a href="https://github.com/artofscripting/perimeter" class="gh" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <!-- ===== Hero / overview ===== -->
+    <section id="overview" class="hero">
+      <div class="wrap">
+        <p class="eyebrow">Cloud perimeter reference architectures</p>
+        <h1>One VPC. A known IP allowlist. Everything private.</h1>
+        <p class="lede">
+          Step-by-step guides for standing up a locked-down environment on AWS, Azure and
+          GCP — built on one consistent model, with both copy-paste CLI and a full
+          click-by-click console walkthrough for when CLI isn&rsquo;t an option. Each cloud
+          comes in two flavours: a fully-private <strong>baseline</strong>, and a
+          <strong>public edge</strong> that safely exposes an app behind a web gateway, WAF
+          and firewall.
+        </p>
+
+        <div class="cards">
+          <div class="card" data-p="aws">
+            <span class="logo"><img src="aws/logo.svg" alt="Amazon Web Services"></span>
+            <h3>Amazon Web Services</h3>
+            <p>VPC &middot; managed prefix list allowlist &middot; PrivateLink endpoints &middot; private RDS.</p>
+            <span class="go"><a href="#aws">Baseline &rarr;</a> &nbsp;·&nbsp; <a href="#aws/edge">Public edge &rarr;</a></span>
+          </div>
+          <div class="card" data-p="azure">
+            <span class="logo"><img src="azure/logo.svg" alt="Microsoft Azure"></span>
+            <h3>Microsoft Azure</h3>
+            <p>VNet &middot; IP Group allowlist &middot; Private Endpoints &middot; Private DNS Zones.</p>
+            <span class="go"><a href="#azure">Baseline &rarr;</a> &nbsp;·&nbsp; <a href="#azure/edge">Public edge &rarr;</a></span>
+          </div>
+          <div class="card" data-p="gcp">
+            <span class="logo"><img src="gcp/logo.svg" alt="Google Cloud"></span>
+            <h3>Google Cloud</h3>
+            <p>VPC &middot; firewall allowlist &middot; Private Service Connect &middot; VPC Service Controls.</p>
+            <span class="go"><a href="#gcp">Baseline &rarr;</a> &nbsp;·&nbsp; <a href="#gcp/edge">Public edge &rarr;</a></span>
+          </div>
+        </div>
+
+        <figure class="diagram">
+          <img src="architecture.svg" alt="Shared model: a known-IP allowlist feeds one VPC of private assets reached over private endpoints; the public internet is unreachable.">
+          <figcaption>The shared model across all three clouds.</figcaption>
+        </figure>
+
+        <div class="principles">
+          <div class="principle">
+            <div class="n">1</div>
+            <h4>One VPC for every asset</h4>
+            <p>All workloads live in a single VPC/VNet with no public or external IPs.</p>
+          </div>
+          <div class="principle">
+            <div class="n">2</div>
+            <h4>A single known allowlist</h4>
+            <p>No bastion. All ingress is restricted to one centrally-managed set of trusted IP/CIDR ranges that every rule references.</p>
+          </div>
+          <div class="principle">
+            <div class="n">3</div>
+            <h4>Services reached locally</h4>
+            <p>Managed services are consumed over private endpoints with private DNS. Public network access is disabled.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== Guide viewer ===== -->
+    <section class="guide" id="guides">
+      <div class="wrap">
+        <div class="guide-toolbar">
+          <div class="seg" id="variants" role="tablist" aria-label="Architecture">
+            <button class="seg-btn" data-v="base" role="tab" aria-selected="true">Private baseline</button>
+            <button class="seg-btn" data-v="edge" role="tab" aria-selected="false">Public edge app</button>
+          </div>
+          <div class="tabs" role="tablist" aria-label="Cloud provider">
+            <button class="tab" data-p="aws" role="tab" aria-selected="false">
+              <img src="aws/logo.svg" alt=""> AWS
+            </button>
+            <button class="tab" data-p="azure" role="tab" aria-selected="false">
+              <img src="azure/logo.svg" alt=""> Azure
+            </button>
+            <button class="tab" data-p="gcp" role="tab" aria-selected="false">
+              <img src="gcp/logo.svg" alt=""> Google Cloud
+            </button>
+          </div>
+        </div>
+
+        <div class="guide-layout">
+          <aside class="toc" id="toc"></aside>
+          <article class="markdown-body" id="doc"></article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <p><strong>Perimeter</strong> — locked-down cloud reference architectures. Replace the placeholder
+      ranges (<code>203.0.113.0/24</code>, <code>198.51.100.7/32</code>, <code>192.0.2.10/32</code>)
+      with your real office/VPN/admin CIDRs before applying anything.</p>
+      <p><strong>Trademarks.</strong> AWS and the AWS logo are trademarks of Amazon.com, Inc. or its
+      affiliates; Microsoft Azure and the Azure logo are trademarks of the Microsoft group of
+      companies; Google Cloud and the Google Cloud logo are trademarks of Google LLC. The badges
+      here are simplified representations for identification only and are not official assets of
+      Amazon, Microsoft or Google.</p>
+    </div>
+  </footer>
+
+  <!-- libs -->
+  <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

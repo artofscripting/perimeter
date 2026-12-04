@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 250 58" font-family="Arial, Helvetica, sans-serif">
+  <!-- simplified cloud glyph -->
+  <g fill="#4285F4">
+    <circle cx="22" cy="34" r="9"/>
+    <circle cx="34" cy="29" r="12"/>
+    <circle cx="45" cy="35" r="8"/>
+    <rect x="22" y="34" width="24" height="9"/>
+  </g>
+  <text x="60" y="40" font-size="30" font-weight="700">
+    <tspan fill="#4285F4">G</tspan><tspan fill="#EA4335">o</tspan><tspan fill="#FBBC04">o</tspan><tspan fill="#4285F4">g</tspan><tspan fill="#34A853">l</tspan><tspan fill="#EA4335">e</tspan><tspan fill="#5F6368">&#160;Cloud</tspan>
+  </text>
+</svg>

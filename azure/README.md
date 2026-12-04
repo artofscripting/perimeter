@@ -1,0 +1,414 @@
+<img src="logo.svg" alt="Microsoft Azure" height="52">
+
+# Azure — Locked-Down VNet, Access Restricted to a Known IP Allowlist
+
+This guide builds an Azure environment where:
+
+1. **Every asset lives inside one Virtual Network (VNet)** — no VM has a public
+   IP by default.
+2. **There is no bastion/jump host.** Instead, *all* ingress is restricted to a
+   single, centrally-managed **allowlist of known IP/CIDR ranges** (your offices,
+   VPNs, admin workstations). The allowlist lives in one place — an **Azure IP
+   Group** — and every NSG rule / firewall rule references it, so the perimeter
+   is defined and updated in exactly one object.
+3. **All Azure services are reached privately from inside the VNet** — PaaS
+   services (Storage, SQL, Key Vault, …) are consumed over **Private Endpoints
+   (Azure Private Link)** and resolve to private IPs via **Private DNS Zones**.
+   Their own service firewalls deny public network access.
+
+> **No CLI access?** Every step below has a click-by-click equivalent in
+> [Doing it by hand (Azure portal)](#doing-it-by-hand-azure-portal).
+
+---
+
+## Reference architecture
+
+![Azure locked-down VNet with an IP allowlist and private endpoints](architecture.svg)
+
+<details>
+<summary>Text version of the diagram</summary>
+
+```
+   Known networks only                  ┌────────────────────────────────────────────┐
+   ┌─────────────────────┐              │          VNet  10.0.0.0/16                   │
+   │ HQ    203.0.113.0/24 │             │                                              │
+   │ VPN   198.51.100.7/32│──┐          │  ┌────────────────────────────────────────┐ │
+   │ Admin 192.0.2.10/32  │  │ allow    │  │ snet-app 10.0.1.0/24                     │ │
+   └─────────────────────┘  │ only     │  │  [VMs]  (no public IP)  NSG=allowlist     │ │
+            │                └─────────▶│  └──────────────────┬─────────────────────┘ │
+            │  (or VPN Gateway /         │                     │                        │
+            │   ExpressRoute)            │  ┌──────────────────▼─────────────────────┐ │
+            └───────────────────────────▶│  │ snet-pe 10.0.2.0/24                      │ │
+       IP Group "ipg-perimeter-allowlist" │  │  Private Endpoints (Private Link):       │ │
+       = the single known set,            │  │   Storage, SQL, Key Vault, ACR …          │ │
+       referenced by every NSG/firewall   │  │  resolve via Private DNS Zones            │ │
+                                          │  └──────────────────────────────────────────┘ │
+                                          │  (optional) AzureFirewallSubnet + Azure Firewall│
+                                          └────────────────────────────────────────────┘
+```
+
+</details>
+
+**Placeholders to replace**
+
+| Placeholder   | Example                              | Meaning                        |
+| ------------- | ------------------------------------ | ------------------------------ |
+| `LOCATION`    | `eastus`                             | Target region                  |
+| `RG`          | `rg-perimeter`                       | Resource group                 |
+| The allowlist | `203.0.113.0/24`, `198.51.100.7/32`  | Your known-good source ranges  |
+| `10.0.0.0/16` | —                                    | VNet address space             |
+
+```bash
+LOCATION=eastus
+RG=rg-perimeter
+az group create -n $RG -l $LOCATION
+```
+
+---
+
+## 1. Create the VNet and subnets
+
+```bash
+az network vnet create -g $RG -n vnet-perimeter \
+  --address-prefixes 10.0.0.0/16 \
+  --subnet-name snet-app --subnet-prefixes 10.0.1.0/24
+
+az network vnet subnet create -g $RG --vnet-name vnet-perimeter \
+  -n snet-pe --address-prefixes 10.0.2.0/24
+```
+
+Disable subnet-level private-endpoint network policies so NSGs still apply to the
+PE subnet (Azure requires this toggle to attach an NSG to a PE subnet):
+
+```bash
+az network vnet subnet update -g $RG --vnet-name vnet-perimeter -n snet-pe \
+  --private-endpoint-network-policies Enabled
+```
+
+No subnet gets a public IP. Outbound internet is off by default on newer
+deployments; keep it that way and reach Azure services via Private Link.
+
+---
+
+## 2. The allowlist — the single "known set of IP/CIDRs"
+
+Put every trusted source range into one **IP Group**. This object *is* the
+perimeter: change access for the whole environment by editing it, never by
+touching individual rules.
+
+```bash
+az network ip-group create -g $RG -n ipg-perimeter-allowlist -l $LOCATION \
+  --ip-addresses 203.0.113.0/24 198.51.100.7/32 192.0.2.10/32
+```
+
+**To change who can reach the environment later**, edit the group once — every
+NSG and firewall rule that references it updates automatically:
+
+```bash
+# Replace the full set (simplest, idempotent)
+az network ip-group update -g $RG -n ipg-perimeter-allowlist \
+  --ip-addresses 203.0.113.0/24 198.51.100.7/32 203.0.113.64/26
+```
+
+> IP Groups are referenced directly by **Azure Firewall** rules. NSG rules take
+> an array of prefixes via `--source-address-prefixes`; to keep a single source
+> of truth, drive both from the same list (e.g. a variable in your IaC, or read
+> the IP Group and feed it into the NSG rule as shown below).
+
+---
+
+## 3. Network Security Group restricted to the allowlist
+
+The NSG is the per-subnet/NIC filter. Default-deny inbound is already in effect;
+add explicit allows **only** for the known ranges, then an explicit deny to make
+intent obvious.
+
+```bash
+az network nsg create -g $RG -n nsg-app -l $LOCATION
+
+# Pull the allowlist from the IP Group so there is one source of truth
+ALLOW=$(az network ip-group show -g $RG -n ipg-perimeter-allowlist \
+        --query "ipAddresses" -o tsv | tr '\n' ' ')
+
+# Allow SSH/RDP/HTTPS from known networks only
+az network nsg rule create -g $RG --nsg-name nsg-app -n allow-ssh \
+  --priority 100 --direction Inbound --access Allow --protocol Tcp \
+  --source-address-prefixes $ALLOW --destination-port-ranges 22 \
+  --destination-address-prefixes '*'
+
+az network nsg rule create -g $RG --nsg-name nsg-app -n allow-rdp \
+  --priority 110 --direction Inbound --access Allow --protocol Tcp \
+  --source-address-prefixes $ALLOW --destination-port-ranges 3389 \
+  --destination-address-prefixes '*'
+
+az network nsg rule create -g $RG --nsg-name nsg-app -n allow-https \
+  --priority 120 --direction Inbound --access Allow --protocol Tcp \
+  --source-address-prefixes $ALLOW --destination-port-ranges 443 \
+  --destination-address-prefixes '*'
+
+# Explicit deny-all inbound (belt and suspenders over the implicit deny)
+az network nsg rule create -g $RG --nsg-name nsg-app -n deny-all-inbound \
+  --priority 4096 --direction Inbound --access Deny --protocol '*' \
+  --source-address-prefixes '*' --destination-port-ranges '*' \
+  --destination-address-prefixes '*'
+
+# Attach to the app subnet
+az network vnet subnet update -g $RG --vnet-name vnet-perimeter -n snet-app \
+  --network-security-group nsg-app
+```
+
+> **No rule uses `Internet` or `*` as a source.** Every allow references the
+> known ranges. Re-run the three `allow-*` rules whenever the IP Group changes,
+> or manage the whole NSG from IaC that reads the IP Group.
+
+### Reaching private VMs without public IPs
+
+Since no VM has a public IP, connect from an allowlisted network via a **VPN
+Gateway** or **ExpressRoute** — then the allowlist is your on-prem / VPN client
+CIDRs, and administration arrives over the private tunnel. This is the most
+locked-down option and needs no inbound public rule at all.
+
+```bash
+# Sketch: site-to-site VPN. Fill in your on-prem gateway IP and address space.
+az network vnet subnet create -g $RG --vnet-name vnet-perimeter \
+  -n GatewaySubnet --address-prefixes 10.0.255.0/27
+# az network vnet-gateway create ... (SKU, public IP for the gateway, BGP, etc.)
+```
+
+---
+
+## 4. Optional — Azure Firewall as the single egress/ingress choke point
+
+If you want one enforced choke point referencing the IP Group natively (and
+central logging), deploy Azure Firewall. Its rules take the IP Group directly:
+
+```bash
+az network vnet subnet create -g $RG --vnet-name vnet-perimeter \
+  -n AzureFirewallSubnet --address-prefixes 10.0.0.0/26
+
+az network firewall create -g $RG -n fw-perimeter -l $LOCATION
+# DNAT/network rule example: allow the known set to a workload, nothing else
+az network firewall network-rule create -g $RG -f fw-perimeter \
+  --collection-name allowlist-in --name mgmt --priority 100 --action Allow \
+  --protocols TCP --source-ip-groups ipg-perimeter-allowlist \
+  --destination-addresses 10.0.1.0/24 --destination-ports 22 3389 443
+```
+
+Route the app subnet's `0.0.0.0/0` through the firewall's private IP with a route
+table if you adopt this pattern.
+
+---
+
+## 5. Private access to Azure services ("accessed locally to the VNet")
+
+Each PaaS service gets a **Private Endpoint** in `snet-pe` and has public network
+access **disabled**. A **Private DNS Zone** makes the public hostname resolve to
+the private IP inside the VNet.
+
+### Storage account example
+
+```bash
+az storage account create -g $RG -n stperimeter$RANDOM -l $LOCATION \
+  --sku Standard_LRS --kind StorageV2 \
+  --public-network-access Disabled --default-action Deny
+
+SA_ID=$(az storage account show -g $RG -n <storage-name> --query id -o tsv)
+
+# Private DNS zone + link to the VNet
+az network private-dns zone create -g $RG -n privatelink.blob.core.windows.net
+az network private-dns link vnet create -g $RG -n link-blob \
+  --zone-name privatelink.blob.core.windows.net \
+  --virtual-network vnet-perimeter --registration-enabled false
+
+# Private endpoint, auto-registering its A record in the zone
+az network private-endpoint create -g $RG -n pe-blob -l $LOCATION \
+  --vnet-name vnet-perimeter --subnet snet-pe \
+  --private-connection-resource-id "$SA_ID" \
+  --group-id blob --connection-name blob-conn
+
+az network private-endpoint dns-zone-group create -g $RG \
+  --endpoint-name pe-blob -n zg-blob \
+  --private-dns-zone privatelink.blob.core.windows.net --zone-name blob
+```
+
+Repeat for other services, changing the **group-id** and **private DNS zone**:
+
+| Service        | `group-id`    | Private DNS zone                          |
+| -------------- | ------------- | ----------------------------------------- |
+| Blob storage   | `blob`        | `privatelink.blob.core.windows.net`       |
+| Azure SQL DB   | `sqlServer`   | `privatelink.database.windows.net`        |
+| Key Vault      | `vault`       | `privatelink.vaultcore.azure.net`         |
+| Cosmos DB      | `Sql`         | `privatelink.documents.azure.com`         |
+| ACR            | `registry`    | `privatelink.azurecr.io`                  |
+
+### Private Azure SQL example
+
+```bash
+az sql server create -g $RG -n sql-perimeter$RANDOM -l $LOCATION \
+  --admin-user sqladmin --admin-password '<strong-secret>'
+az sql server update -g $RG -n <sql-name> --set publicNetworkAccess=Disabled
+
+SQL_ID=$(az sql server show -g $RG -n <sql-name> --query id -o tsv)
+az network private-dns zone create -g $RG -n privatelink.database.windows.net
+az network private-dns link vnet create -g $RG -n link-sql \
+  --zone-name privatelink.database.windows.net \
+  --virtual-network vnet-perimeter --registration-enabled false
+az network private-endpoint create -g $RG -n pe-sql -l $LOCATION \
+  --vnet-name vnet-perimeter --subnet snet-pe \
+  --private-connection-resource-id "$SQL_ID" \
+  --group-id sqlServer --connection-name sql-conn
+az network private-endpoint dns-zone-group create -g $RG \
+  --endpoint-name pe-sql -n zg-sql \
+  --private-dns-zone privatelink.database.windows.net --zone-name sqlServer
+```
+
+With `publicNetworkAccess=Disabled`, the service is unreachable from the internet
+entirely; the only path is the private endpoint inside the VNet.
+
+---
+
+## 6. Deny public exposure by policy (defense in depth)
+
+Use **Azure Policy** so a future change can't bypass the allowlist or expose a
+service publicly. Assign built-in policies (deny effect) such as:
+
+- *Network interfaces should not have public IPs*
+- *Storage accounts should disable public network access* /
+  *Storage accounts should use private link*
+- *Azure SQL should disable public network access* / *should use private link*
+- *Key Vault should disable public network access*
+- *Subnets should be associated with a Network Security Group*
+- A custom deny policy rejecting NSG rules whose `sourceAddressPrefix` is
+  `Internet`, `*`, or `0.0.0.0/0` on inbound — forcing the allowlist.
+
+```bash
+# Example assignment of a built-in (replace the definition id for your tenant)
+az policy assignment create --name deny-public-ip \
+  --scope "/subscriptions/<sub-id>/resourceGroups/$RG" \
+  --policy "83a86a26-fd1f-447c-b59d-e51f44264114"   # "Network interfaces should not have public IPs"
+```
+
+---
+
+## 7. Verify the perimeter
+
+```bash
+# 1. From an ALLOWLISTED source: management/app ports connect.
+Test-NetConnection <vm-private-ip-or-lb> -Port 443        # PowerShell: succeeds
+
+# 2. From a NON-allowlisted source: the same port is refused / times out.
+Test-NetConnection <vm-private-ip-or-lb> -Port 22         # expect fail
+
+# 3. From a VM INSIDE the VNet: PaaS hostnames resolve to PRIVATE IPs (10.0.2.x),
+#    and the public internet is not reachable.
+nslookup <storage-name>.blob.core.windows.net             # -> 10.0.2.x
+nslookup <sql-name>.database.windows.net                  # -> 10.0.2.x
+curl -m 5 https://example.com                             # expect timeout
+
+# 4. The storage/SQL firewall rejects public access:
+az storage blob list --account-name <storage-name> -c x --auth-mode login
+#   from outside the VNet -> 403 / network-restricted
+```
+
+---
+
+## 8. Teardown
+
+```bash
+az group delete -n $RG --yes --no-wait
+```
+
+Deleting the resource group removes the VNet, endpoints, NSGs, IP Group and
+services together.
+
+---
+
+## Doing it by hand (Azure portal)
+
+Everything in §1–§6 can be built in the **Azure portal** (portal.azure.com) with
+no CLI.
+
+### A. Resource group + VNet
+1. **Resource groups ▸ Create** → name `rg-perimeter`, Region (e.g. *East US*) →
+   **Review + create**.
+2. Search **Virtual networks ▸ Create**. *Basics*: RG `rg-perimeter`, Name
+   `vnet-perimeter`, Region. *IP addresses* tab: address space `10.0.0.0/16`;
+   delete the default subnet; **+ Add subnet** `snet-app` `10.0.1.0/24`;
+   **+ Add subnet** `snet-pe` `10.0.2.0/24` → **Review + create**.
+3. Open **VNet ▸ Subnets ▸ snet-pe** → set **Private endpoint network policies**
+   as needed (Enabled keeps NSGs effective on the subnet) → **Save**.
+
+### B. The allowlist (IP Group)
+4. Search **IP groups ▸ Create** → RG, Name `ipg-perimeter-allowlist`, Region →
+   *Next: IP addresses* → add `203.0.113.0/24`, `198.51.100.7/32`,
+   `192.0.2.10/32` → **Create**. *(IP Groups are referenced natively by Azure
+   Firewall; the NSG rules below take the same CIDRs directly.)*
+
+### C. NSG restricted to the allowlist
+5. Search **Network security groups ▸ Create** → RG, Name `nsg-app`, Region →
+   **Create**.
+6. Open **nsg-app ▸ Inbound security rules ▸ + Add**. Add three **Allow** rules —
+   Source = **IP Addresses**, Source IP/CIDR =
+   `203.0.113.0/24,198.51.100.7/32,192.0.2.10/32`, Destination *Any*,
+   Service/port **SSH 22** (then **RDP 3389**, then **HTTPS 443**), Priority
+   `100/110/120`. Add a final rule Priority `4096`, Source *Any*, Port *Any*,
+   Action **Deny** (explicit deny-all).
+7. **nsg-app ▸ Subnets ▸ + Associate** → VNet `vnet-perimeter`, Subnet `snet-app`.
+
+### D. Private endpoints + disabling public access (per PaaS service)
+8. Create/open a **Storage account** → **Networking** blade → **Public network
+   access = Disabled** → **Save**.
+9. Same account → **Networking ▸ Private endpoint connections ▸ + Private
+   endpoint** (or **Private Link Center ▸ Create**). *Basics*: RG, name `pe-blob`,
+   region. *Resource*: this storage account, **Target sub-resource = blob**.
+   *Virtual network*: `vnet-perimeter` / `snet-pe`. *DNS*: **Integrate with
+   private DNS zone = Yes** — the portal creates
+   `privatelink.blob.core.windows.net` and links it to the VNet for you →
+   **Create**.
+10. Repeat for **Azure SQL** (SQL server ▸ Networking ▸ Public access = Disable;
+    add a private endpoint, sub-resource `sqlServer`), **Key Vault** (`vault`),
+    **ACR** (`registry`), **Cosmos DB** (`Sql`). Each wizard with "Integrate with
+    private DNS zone = Yes" wires the private DNS automatically.
+
+### E. Private admin access (no bastion, no public IP)
+11. For reachability without a public IP, create a **Virtual network gateway**
+    (search → Create; choose SKU, a new *GatewaySubnet*, a public IP for the
+    gateway) and connect your site/VPN. The allowlist then equals your on-prem /
+    VPN client ranges. *(Provisioning takes ~30–45 min.)*
+
+### F. Guardrails (Azure Policy)
+12. Search **Policy ▸ Assignments ▸ Assign policy** → Scope = `rg-perimeter` →
+    assign built-ins with **Deny** effect: *Network interfaces should not have
+    public IPs*, *Storage accounts should disable public network access*,
+    *Azure SQL … disable public network access*, *Subnets should be associated
+    with a Network Security Group* → **Assign**.
+
+### G. Verify in the portal
+13. **VM ▸ Networking** → **no public IP**, NIC is on `nsg-app`.
+14. **nsg-app ▸ Inbound rules** → sources are your CIDRs only; deny-all present.
+15. **Storage / SQL ▸ Networking** → **Public network access = Disabled**;
+    **Private endpoint ▸ Connection state = Approved**.
+16. **Private DNS zones ▸ privatelink.\*.…** → an **A record** maps the service
+    to a `10.0.2.x` address.
+
+---
+
+## Checklist
+
+- [ ] One **IP Group** holds the entire known allowlist; NSG/firewall rules derive from it.
+- [ ] NSG inbound allows reference the known ranges only — **no** `Internet`/`*`/`0.0.0.0/0` source; explicit deny-all present.
+- [ ] No VM has a public IP; private admin access is over VPN Gateway/ExpressRoute (or allowlisted LB).
+- [ ] Every PaaS service has `publicNetworkAccess=Disabled` and a Private Endpoint in `snet-pe`.
+- [ ] A Private DNS Zone is linked to the VNet for each service so hostnames resolve privately.
+- [ ] Azure Policy denies public IPs and public service access.
+- [ ] Verification §7 passes from both an allowlisted and a non-allowlisted source.
+
+---
+
+## Trademarks
+
+"Microsoft Azure" and the Azure logo are trademarks of the Microsoft group of
+companies. The badge in this document is a simplified, stylized representation
+used only to identify the platform this guide targets — it is **not** an official
+Microsoft asset. For official brand assets and the conditions for their use, see
+Microsoft's Trademark & Brand Guidelines.

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 64" font-family="Arial, Helvetica, sans-serif">
+  <defs>
+    <linearGradient id="azg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3A9BE0"/>
+      <stop offset="1" stop-color="#0063B1"/>
+    </linearGradient>
+  </defs>
+  <path d="M40,8 L66,56 L14,56 Z M40,26 L53,52 L27,52 Z" fill="url(#azg)" fill-rule="evenodd"/>
+  <text x="82" y="44" font-size="34" font-weight="700" fill="#0A4A8B">Azure</text>
+</svg>

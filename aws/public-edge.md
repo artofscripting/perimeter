@@ -1,0 +1,435 @@
+<img src="logo.svg" alt="Amazon Web Services" height="52">
+
+# AWS — Public Edge (Web Gateway + WAF + Firewall)
+
+This guide **extends the [Private baseline](README.md)**. The baseline keeps every
+asset private and admits only a known IP allowlist. Real products, though, often
+need to serve the *public* internet — sometimes behind a login. This adds a
+dedicated **edge VPC** in front of the private app VPC so you can expose an app
+safely:
+
+- A **web gateway** — an internet-facing **Application Load Balancer (ALB)** — is
+  the only thing that accepts public requests.
+- A **WAF** — **AWS WAF** with managed rule groups + rate limiting — filters those
+  requests, fronted by **CloudFront** (CDN + TLS + global edge).
+- A **network firewall** — **AWS Network Firewall** — inspects and controls
+  egress so a compromised app can't exfiltrate or call out freely.
+- The **app itself stays private** in the baseline VPC with **no public IP**; only
+  the ALB can reach it, and the ALB only accepts traffic CloudFront sends.
+
+> **No CLI access?** Every step below has a click-by-click equivalent in
+> [Doing it by hand (web console)](#doing-it-by-hand-web-console).
+
+---
+
+## Reference architecture
+
+![AWS public edge: users hit CloudFront+WAF, then an ALB web gateway in a public edge VPC, which forwards to private app workloads peered in the baseline VPC; Network Firewall inspects egress](public-edge.svg)
+
+<details>
+<summary>Text version of the diagram</summary>
+
+```
+  Public users
+      │  HTTPS
+      ▼
+ ┌─────────────────────────┐
+ │ CloudFront (CDN + TLS)   │  ◀── AWS WAF web ACL (managed rules + rate limit)
+ └───────────┬─────────────┘
+             │  origin fetch, secret header + CloudFront prefix list only
+             ▼
+ ┌───────────────────────────────── Edge VPC  10.1.0.0/16 ──────────────────────────┐
+ │  Public subnets 10.1.0.0/24, 10.1.1.0/24                                           │
+ │    [ Internet-facing ALB ]  (optional OIDC/Cognito auth at the listener)           │
+ │  Firewall subnets 10.1.2.0/24 …  [ AWS Network Firewall ]  → NAT → internet (egress)│
+ └───────────────────────────────┬──────────────────────────────────────────────────┘
+                                 │  VPC peering (or Transit Gateway)
+                                 ▼
+ ┌───────────────────────────── Private App VPC  10.0.0.0/16  (baseline) ────────────┐
+ │  [ App: ECS Fargate / EC2 ]  no public IP, SG accepts 443 from the ALB SG only      │
+ │  Private endpoints → RDS / S3 / Secrets Manager   ·   admin via IP allowlist        │
+ └────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+</details>
+
+**Placeholders to replace**
+
+| Placeholder     | Example          | Meaning                                  |
+| --------------- | ---------------- | ---------------------------------------- |
+| `REGION`        | `us-east-1`      | Target region                            |
+| `APP_VPC_ID`    | `vpc-0aaa…`      | The baseline (private) VPC                |
+| `10.1.0.0/16`   | —                | Edge VPC CIDR (must not overlap the app) |
+| `app.example.com` | —              | Public hostname                          |
+| `CERT_ARN`      | `arn:aws:acm:…`  | ACM certificate for the hostname         |
+
+```bash
+export AWS_DEFAULT_REGION=us-east-1
+```
+
+---
+
+## 1. Create the edge VPC
+
+A separate VPC with public subnets (for the ALB, across two AZs), firewall
+subnets (for Network Firewall endpoints), and a NAT for inspected egress.
+
+```bash
+EDGE_VPC=$(aws ec2 create-vpc --cidr-block 10.1.0.0/16 \
+  --tag-specifications 'ResourceType=vpc,Tags=[{Key=Name,Value=perimeter-edge}]' \
+  --query 'Vpc.VpcId' --output text)
+aws ec2 modify-vpc-attribute --vpc-id "$EDGE_VPC" --enable-dns-support '{"Value":true}'
+aws ec2 modify-vpc-attribute --vpc-id "$EDGE_VPC" --enable-dns-hostnames '{"Value":true}'
+
+PUB_A=$(aws ec2 create-subnet --vpc-id "$EDGE_VPC" --cidr-block 10.1.0.0/24 \
+  --availability-zone ${AWS_DEFAULT_REGION}a --query 'Subnet.SubnetId' --output text)
+PUB_B=$(aws ec2 create-subnet --vpc-id "$EDGE_VPC" --cidr-block 10.1.1.0/24 \
+  --availability-zone ${AWS_DEFAULT_REGION}b --query 'Subnet.SubnetId' --output text)
+FW_A=$(aws ec2 create-subnet --vpc-id "$EDGE_VPC" --cidr-block 10.1.2.0/24 \
+  --availability-zone ${AWS_DEFAULT_REGION}a --query 'Subnet.SubnetId' --output text)
+
+IGW=$(aws ec2 create-internet-gateway --query 'InternetGateway.InternetGatewayId' --output text)
+aws ec2 attach-internet-gateway --vpc-id "$EDGE_VPC" --internet-gateway-id "$IGW"
+```
+
+> Routing with Network Firewall is *order-sensitive*: the IGW ingress route and
+> the public-subnet default route both point at the firewall endpoint so traffic
+> is inspected in both directions. See §5; if you skip Network Firewall, the
+> public subnets route `0.0.0.0/0 → IGW` directly and a NAT gateway handles app
+> egress.
+
+---
+
+## 2. Peer the edge VPC to the private app VPC
+
+```bash
+PCX=$(aws ec2 create-vpc-peering-connection --vpc-id "$EDGE_VPC" \
+  --peer-vpc-id "$APP_VPC_ID" --query 'VpcPeeringConnection.VpcPeeringConnectionId' --output text)
+aws ec2 accept-vpc-peering-connection --vpc-peering-connection-id "$PCX"
+
+# Add routes BOTH ways (edge route tables → 10.0.0.0/16 via PCX; app private-rt → 10.1.0.0/16 via PCX)
+aws ec2 create-route --route-table-id <edge-public-rt> --destination-cidr-block 10.0.0.0/16 --vpc-peering-connection-id "$PCX"
+aws ec2 create-route --route-table-id <app-private-rt> --destination-cidr-block 10.1.0.0/16 --vpc-peering-connection-id "$PCX"
+```
+
+> For more than two VPCs, or shared inspection, replace peering with a **Transit
+> Gateway** and route everything through a central inspection VPC. Peering is the
+> simplest correct choice for one edge + one app VPC.
+
+---
+
+## 3. The web gateway (Application Load Balancer)
+
+Internet-facing ALB in the two public subnets. Its target group points at the
+app by **IP** (the targets live in the peered app VPC).
+
+```bash
+# SG: ALB accepts 443 from the world (CloudFront narrows this further in §6)
+ALB_SG=$(aws ec2 create-security-group --group-name edge-alb-sg --vpc-id "$EDGE_VPC" \
+  --description "public ALB" --query 'GroupId' --output text)
+aws ec2 authorize-security-group-ingress --group-id "$ALB_SG" --protocol tcp --port 443 --cidr 0.0.0.0/0
+
+ALB_ARN=$(aws elbv2 create-load-balancer --name perimeter-alb --type application \
+  --scheme internet-facing --subnets "$PUB_A" "$PUB_B" --security-groups "$ALB_SG" \
+  --query 'LoadBalancers[0].LoadBalancerArn' --output text)
+
+TG_ARN=$(aws elbv2 create-target-group --name perimeter-tg --protocol HTTPS --port 443 \
+  --vpc-id "$EDGE_VPC" --target-type ip --health-check-path /healthz \
+  --query 'TargetGroups[0].TargetGroupArn' --output text)
+# Register the app's PRIVATE IP (in the app VPC, reachable over peering)
+aws elbv2 register-targets --target-group-arn "$TG_ARN" --targets Id=10.0.1.10
+
+aws elbv2 create-listener --load-balancer-arn "$ALB_ARN" --protocol HTTPS --port 443 \
+  --certificates CertificateArn=$CERT_ARN --ssl-policy ELBSecurityPolicy-TLS13-1-2-2021-06 \
+  --default-actions Type=forward,TargetGroupArn=$TG_ARN
+```
+
+In the **app VPC**, lock the app security group so it accepts 443 **only from the
+ALB SG** (not from the world):
+
+```bash
+aws ec2 authorize-security-group-ingress --group-id <app-workload-sg> \
+  --protocol tcp --port 443 --source-group "$ALB_SG"
+```
+
+---
+
+## 4. The WAF (AWS WAF web ACL)
+
+A web ACL with AWS **managed rule groups** plus a **rate-based rule**. Attach it
+to CloudFront (global scope, §6) and/or regionally to the ALB. CloudFront
+placement is recommended so bad traffic is dropped at the edge.
+
+```bash
+cat > waf.json <<'JSON'
+{
+  "Name": "perimeter-waf",
+  "Scope": "CLOUDFRONT",
+  "DefaultAction": {"Allow": {}},
+  "VisibilityConfig": {"SampledRequestsEnabled": true, "CloudWatchMetricsEnabled": true, "MetricName": "perimeterWaf"},
+  "Rules": [
+    {"Name": "AWSCommon", "Priority": 1, "OverrideAction": {"None": {}},
+     "Statement": {"ManagedRuleGroupStatement": {"VendorName": "AWS", "Name": "AWSManagedRulesCommonRuleSet"}},
+     "VisibilityConfig": {"SampledRequestsEnabled": true, "CloudWatchMetricsEnabled": true, "MetricName": "common"}},
+    {"Name": "AWSBadInputs", "Priority": 2, "OverrideAction": {"None": {}},
+     "Statement": {"ManagedRuleGroupStatement": {"VendorName": "AWS", "Name": "AWSManagedRulesKnownBadInputsRuleSet"}},
+     "VisibilityConfig": {"SampledRequestsEnabled": true, "CloudWatchMetricsEnabled": true, "MetricName": "bad"}},
+    {"Name": "IPRep", "Priority": 3, "OverrideAction": {"None": {}},
+     "Statement": {"ManagedRuleGroupStatement": {"VendorName": "AWS", "Name": "AWSManagedRulesAmazonIpReputationList"}},
+     "VisibilityConfig": {"SampledRequestsEnabled": true, "CloudWatchMetricsEnabled": true, "MetricName": "iprep"}},
+    {"Name": "RateLimit", "Priority": 4, "Action": {"Block": {}},
+     "Statement": {"RateBasedStatement": {"Limit": 2000, "AggregateKeyType": "IP"}},
+     "VisibilityConfig": {"SampledRequestsEnabled": true, "CloudWatchMetricsEnabled": true, "MetricName": "rate"}}
+  ]
+}
+JSON
+# CLOUDFRONT-scope WAF must be created in us-east-1
+aws wafv2 create-web-acl --region us-east-1 --cli-input-json file://waf.json
+```
+
+Start managed rules in **count** mode, watch the sampled requests / CloudWatch
+metrics for false positives, then switch to block. Add managed groups for your
+stack (SQLi, Linux/Windows, PHP, Bot Control) as needed.
+
+---
+
+## 5. The network firewall (egress inspection)
+
+**AWS Network Firewall** gives you stateful inspection and domain-based egress
+allow-listing, so the app can only call out to approved destinations.
+
+```bash
+# 1) A rule group that allows egress only to approved domains
+aws network-firewall create-rule-group --rule-group-name egress-allow --type STATEFUL --capacity 100 \
+  --rule-group '{"RulesSource":{"RulesSourceList":{"TargetTypes":["TLS_SNI","HTTP_HOST"],
+    "Targets":["api.stripe.com",".amazonaws.com"],"GeneratedRulesType":"ALLOWLIST"}}}'
+# 2) A policy referencing it, 3) a firewall in the firewall subnet, then
+#    point the edge route tables at the firewall endpoint (ingress + egress).
+```
+
+Then wire routing so traffic is inspected: IGW edge-association route
+`10.1.0.0/24 → firewall-endpoint`; public-subnet default route
+`0.0.0.0/0 → firewall-endpoint`; firewall-subnet default route `0.0.0.0/0 → NAT`
+→ IGW. This is the AWS "distributed" inspection pattern.
+
+> Simpler alternative if you don't need L7 egress control: skip Network Firewall,
+> route public subnets to the IGW, and put a **NAT gateway** in a public subnet
+> for app egress. You still have the ALB + WAF in front.
+
+---
+
+## 6. CDN at the edge + lock the origin (recommended)
+
+Put **CloudFront** in front: global TLS termination, caching, and the attach
+point for the WAF. Then make sure the ALB only honors requests that came through
+CloudFront.
+
+```bash
+# Create the distribution with Origin = the ALB DNS name, attach the WAF web ACL,
+# and inject a secret header CloudFront -> origin:
+#   Origins.CustomHeaders:  X-Edge-Secret: <random>
+#   WebACLId: <the CLOUDFRONT web ACL arn>
+#   ViewerCertificate: ACM cert for app.example.com (in us-east-1)
+aws cloudfront create-distribution --distribution-config file://cf.json
+```
+
+Lock the origin two ways:
+1. **Secret header** — an ALB listener rule returns `403` unless
+   `X-Edge-Secret` matches; only CloudFront knows it.
+2. **CloudFront prefix list** — replace the ALB SG's `0.0.0.0/0` rule with the
+   AWS-managed prefix list `com.amazonaws.global.cloudfront.origin-facing`, so
+   only CloudFront IP ranges can reach the ALB:
+
+```bash
+CF_PL=$(aws ec2 describe-managed-prefix-lists \
+  --filters Name=prefix-list-name,Values=com.amazonaws.global.cloudfront.origin-facing \
+  --query 'PrefixLists[0].PrefixListId' --output text)
+aws ec2 revoke-security-group-ingress --group-id "$ALB_SG" --protocol tcp --port 443 --cidr 0.0.0.0/0
+aws ec2 authorize-security-group-ingress --group-id "$ALB_SG" \
+  --ip-permissions IpProtocol=tcp,FromPort=443,ToPort=443,PrefixListIds="[{PrefixListId=$CF_PL}]"
+```
+
+Point Route 53 at CloudFront with an alias record for `app.example.com`.
+
+---
+
+## Recommended pattern for hosting a public app
+
+For most teams the cleanest, most secure, lowest-ops stack is:
+
+```
+Route 53  →  CloudFront (+ AWS WAF)  →  ALB (edge VPC)  →  ECS Fargate (app VPC, private)
+                                                          →  RDS / ElastiCache (private, endpoints)
+```
+
+- **Compute: ECS Fargate** in the private app VPC — no servers to patch, scales on
+  demand, no public IP. (EKS if you're already on Kubernetes; Lambda + API
+  Gateway for event/API workloads; **AWS App Runner** if you want the platform to
+  manage the ALB/scaling for you.)
+- **TLS** with **ACM** certificates (free, auto-renew) on CloudFront and the ALB.
+- **State** in **RDS**/**Aurora** and **ElastiCache**, private, reached over the
+  endpoints from the baseline.
+- **Secrets/config** in **Secrets Manager** / **SSM Parameter Store** over
+  PrivateLink.
+- **Autoscaling** on the Fargate service; **CloudFront** absorbs spikes and caches
+  static assets.
+- **Observability**: ALB + WAF logs to CloudWatch/S3; enable CloudFront logs.
+
+This keeps the attack surface to exactly one managed, WAF-protected, CDN-fronted
+entry point while every stateful/private component stays in the locked-down
+baseline VPC.
+
+---
+
+## Public apps that need authentication
+
+Put authentication **at the edge**, before traffic reaches your app, so the app
+never sees an unauthenticated request. Pick by audience:
+
+### A. Human-facing app, offload login at the ALB (recommended)
+The ALB can authenticate users itself with an **OIDC** IdP or **Amazon Cognito**
+before forwarding. Zero auth code in the app; it receives signed identity
+headers.
+
+```bash
+# Listener rule: authenticate via Cognito, then forward
+aws elbv2 create-rule --listener-arn <https-listener> --priority 10 \
+  --conditions Field=path-pattern,Values='/*' \
+  --actions \
+   Type=authenticate-cognito,AuthenticateCognitoConfig='{UserPoolArn=<pool-arn>,UserPoolClientId=<client-id>,UserPoolDomain=<domain>}',Order=1 \
+   Type=forward,TargetGroupArn=$TG_ARN,Order=2
+```
+Use `authenticate-oidc` instead to plug in Okta, Entra ID, Auth0, Google, etc.
+
+### B. Public sign-up / customer identity
+Use a **Cognito user pool** (hosted UI, social + SAML/OIDC federation, MFA) as the
+IdP for the ALB/CloudFront rule above, or integrate its JWTs in-app.
+
+### C. APIs
+Front with **API Gateway** and a **JWT authorizer** (Cognito or any OIDC) or a
+**Lambda authorizer**. API Gateway also does throttling and can sit behind
+CloudFront + WAF.
+
+### D. Internal tools that must be reachable from anywhere
+Prefer **AWS Verified Access** (identity- and device-aware, no VPN, per-app
+policies) over exposing the app publicly at all — it's the Zero-Trust way to
+publish employee apps.
+
+> Whichever you choose, keep the WAF and CDN in front, and keep the app private
+> with its SG accepting traffic only from the ALB.
+
+---
+
+## Guardrails
+
+- **WAF logging** to CloudWatch Logs / S3 + **AWS WAF Bot Control** if you see
+  automated abuse; alarm on the rate-rule and 5xx metrics.
+- **Shield Advanced** if you need managed DDoS response and cost protection.
+- **SCP/Config**: require WAF association on internet-facing ALBs/CloudFront
+  (`CLOUDFRONT`/`REGIONAL` web ACL checks), forbid internet-facing ALBs without a
+  WAF, and keep the baseline's "no public IP on workloads" rules — the app tier
+  must stay private.
+- **ACM + TLS 1.2+ only**; HSTS at CloudFront.
+
+---
+
+## Verify the edge
+
+```bash
+# 1. The app is reachable publicly through the CDN:
+curl -sI https://app.example.com | head -1                 # HTTP/2 200 (or 302 to login if auth)
+
+# 2. The ALB rejects anything that didn't come via CloudFront:
+curl -sI https://<alb-dns-name>/ | head -1                 # 403 / connection refused
+
+# 3. WAF blocks an obvious attack:
+curl -s "https://app.example.com/?q=<script>alert(1)</script>" -o /dev/null -w '%{http_code}\n'  # 403
+
+# 4. The app has no public IP and only the ALB SG can reach it (check in §3).
+# 5. Rate limit trips after the threshold (loop the endpoint) -> 403.
+```
+
+---
+
+## Doing it by hand (web console)
+
+All of the above can be built in the console. Set your **Region** first.
+
+### A. Edge VPC
+1. **VPC ▸ Create VPC** → *VPC only*, name `perimeter-edge`, CIDR `10.1.0.0/16`;
+   enable **DNS hostnames**. Create two **public subnets** (`10.1.0.0/24` AZ *a*,
+   `10.1.1.0/24` AZ *b*) and one **firewall subnet** (`10.1.2.0/24`).
+2. **Internet gateways ▸ Create** → attach to `perimeter-edge`.
+
+### B. Peering
+3. **VPC ▸ Peering connections ▸ Create** → Requester `perimeter-edge`, Accepter
+   the baseline VPC → **Create**, then **Actions ▸ Accept**. In both VPCs' route
+   tables add a route to the other's CIDR with target **Peering connection**.
+
+### C. Web gateway (ALB)
+4. **EC2 ▸ Security Groups ▸ Create** → `edge-alb-sg`, inbound HTTPS 443 from
+   *Anywhere* (tightened in step I).
+5. **EC2 ▸ Load Balancers ▸ Create ▸ Application Load Balancer** →
+   internet-facing, the two public subnets, SG `edge-alb-sg`. **Listeners**: HTTPS
+   443, ACM certificate `app.example.com`. **Target group**: type **IP
+   addresses**, protocol HTTPS, health check `/healthz`; register the app's
+   private IP. Create.
+6. In the **baseline** VPC, edit the app workload SG → add inbound HTTPS 443 with
+   **Source = edge-alb-sg**.
+
+### D. WAF
+7. **WAF & Shield ▸ Web ACLs ▸ Create web ACL** → Region **Global (CloudFront)**.
+   Add managed rule groups: *Core rule set*, *Known bad inputs*, *Amazon IP
+   reputation*; add a **Rate-based rule** (e.g. 2000 / 5 min / IP). Set rules to
+   **Count** first, then Block. (You'll associate it to CloudFront in step H.)
+
+### E. Network firewall (optional)
+8. **VPC ▸ Network Firewall ▸ Firewall policies ▸ Create** with a stateful
+   domain **allowlist** rule group; **Create firewall** in the firewall subnet;
+   then edit the edge route tables for distributed inspection (IGW→firewall,
+   public→firewall, firewall→NAT→IGW). *Or* skip it and add a **NAT gateway** for
+   app egress.
+
+### F. CDN + lock origin
+9. **CloudFront ▸ Create distribution** → Origin = the ALB domain; add a custom
+   origin header `X-Edge-Secret: <random>`; **Web ACL** = the one from step D;
+   Viewer certificate = ACM cert for `app.example.com`.
+10. On the ALB HTTPS listener add a rule: if header `X-Edge-Secret` ≠ the secret →
+    **return 403**. Then edit `edge-alb-sg`: remove the `0.0.0.0/0` rule and add
+    443 from the **managed prefix list**
+    `com.amazonaws.global.cloudfront.origin-facing`.
+11. **Route 53 ▸** create an **A/ALIAS** record `app.example.com` → the CloudFront
+    distribution.
+
+### G. Authentication (optional)
+12. Create a **Cognito user pool** (hosted UI + domain + app client). On the ALB
+    HTTPS listener, add a rule **Authenticate (Cognito)** → then **Forward** to
+    the target group. (Or **Authenticate (OIDC)** for an external IdP.)
+
+### H. Verify
+13. Browse `https://app.example.com` (expect the app, or a login redirect); hit
+    the raw ALB DNS (expect **403**); send an XSS-looking query string (expect
+    **403** from WAF); confirm the app instance shows **no public IP**.
+
+---
+
+## Checklist
+
+- [ ] Edge VPC CIDR does **not** overlap the app VPC; peering routes exist both ways.
+- [ ] Public ALB is the only internet-facing listener; app SG accepts 443 from the ALB SG only.
+- [ ] WAF web ACL (managed rules + rate limit) is associated with CloudFront (and/or the ALB).
+- [ ] CloudFront fronts the ALB; origin locked by secret header **and** the CloudFront prefix list.
+- [ ] Network Firewall inspects egress (or a NAT handles egress if L7 control isn't needed).
+- [ ] App stays private with no public IP; all state/secrets reached over the baseline's private endpoints.
+- [ ] Public-but-authenticated apps offload login at the ALB/CloudFront (Cognito/OIDC) or use Verified Access.
+- [ ] TLS 1.2+ only, ACM certs, WAF + ALB logging on.
+- [ ] Verification above passes.
+
+---
+
+## Trademarks
+
+"AWS" and the AWS "smile" logo are trademarks of Amazon.com, Inc. or its
+affiliates. The badge in this document is a simplified, stylized representation
+used only to identify the platform this guide targets — it is **not** an official
+Amazon asset.

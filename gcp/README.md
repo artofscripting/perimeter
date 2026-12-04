@@ -1,0 +1,434 @@
+<img src="logo.svg" alt="Google Cloud" height="48">
+
+# GCP — Locked-Down VPC, Access Restricted to a Known IP Allowlist
+
+This guide builds a Google Cloud environment where:
+
+1. **Every asset lives inside one VPC** — no VM has an external IP by default.
+2. **There is no bastion/jump host.** Instead, *all* ingress is restricted to a
+   single, centrally-managed **allowlist of known IP/CIDR ranges** (your offices,
+   VPNs, admin workstations). The allowlist is defined once — as the
+   `--source-ranges` of a dedicated firewall rule (and, at org scale, a
+   **hierarchical firewall policy**) — and is the only thing any ingress rule
+   trusts, so the perimeter is one object to edit.
+3. **All Google services are reached privately from inside the VPC** —
+   **Private Google Access** and **Private Service Connect** let VMs with no
+   external IP reach Google APIs and managed services over internal IPs, and
+   **VPC Service Controls** draws a control-plane perimeter so data can't be
+   pulled to the public internet even with valid credentials.
+
+> **No CLI access?** Every step below has a click-by-click equivalent in
+> [Doing it by hand (Google Cloud console)](#doing-it-by-hand-google-cloud-console).
+
+---
+
+## Reference architecture
+
+![GCP locked-down VPC with an IP allowlist, Private Service Connect and VPC Service Controls](architecture.svg)
+
+<details>
+<summary>Text version of the diagram</summary>
+
+```
+   Known networks only                 ┌──────────────────────────────────────────────┐
+   ┌─────────────────────┐             │             VPC  net-perimeter                 │
+   │ HQ    203.0.113.0/24 │            │                                                │
+   │ VPN   198.51.100.7/32│──┐         │  ┌──────────────────────────────────────────┐ │
+   │ Admin 192.0.2.10/32  │  │ allow   │  │ subnet snet-app 10.0.1.0/24                 │ │
+   └─────────────────────┘  │ only    │  │  [VMs] no external IP                        │ │
+            │                └────────▶│  │  Private Google Access = ON                  │ │
+            │  (or Cloud VPN /          │  └───────────────────┬────────────────────────┘ │
+            │   Interconnect, or IAP)   │                      │                           │
+            └──────────────────────────▶│  ┌───────────────────▼────────────────────────┐ │
+   Firewall rule "allow-allowlist"      │  │ Private Service Connect endpoint             │ │
+   source-ranges = the known set        │  │  -> all Google APIs via 10.0.x PSC address    │ │
+   (+ hierarchical FW policy at org)    │  │ Private Service Access (peering) -> Cloud SQL │ │
+                                         │  └────────────────────────────────────────────┘ │
+                                         │  Cloud DNS private zone  +  VPC Service Controls │
+                                         └──────────────────────────────────────────────┘
+```
+
+</details>
+
+**Placeholders to replace**
+
+| Placeholder   | Example                              | Meaning                        |
+| ------------- | ------------------------------------ | ------------------------------ |
+| `PROJECT`     | `perimeter-prod`                     | Project id                     |
+| `REGION`      | `us-central1`                        | Target region                  |
+| The allowlist | `203.0.113.0/24`, `198.51.100.7/32`  | Your known-good source ranges  |
+
+```bash
+export PROJECT=perimeter-prod
+export REGION=us-central1
+gcloud config set project $PROJECT
+```
+
+---
+
+## 1. Create the VPC and subnet (with Private Google Access)
+
+Use a **custom-mode** VPC so no default-open subnets or rules are created.
+
+```bash
+gcloud compute networks create net-perimeter --subnet-mode=custom
+
+gcloud compute networks subnets create snet-app \
+  --network=net-perimeter --region=$REGION \
+  --range=10.0.1.0/24 \
+  --enable-private-ip-google-access      # VMs with no external IP reach Google APIs
+```
+
+`--enable-private-ip-google-access` is what lets an internal-only VM call
+`storage.googleapis.com`, `secretmanager.googleapis.com`, etc. without an
+external IP.
+
+---
+
+## 2. The allowlist — the single "known set of IP/CIDRs"
+
+GCP firewall rules take the known set as `--source-ranges`. Keep it in one place
+by defining the allowlist as a shell variable (and, below, a reusable firewall
+*policy* so org/folder scope shares the same list), and let every ingress rule
+read from it.
+
+```bash
+# The one known set. Edit here; re-apply the rules below to roll it out.
+ALLOWLIST="203.0.113.0/24,198.51.100.7/32,192.0.2.10/32"
+```
+
+### Start from default-deny
+
+Custom VPCs have no allow rules, but add explicit low-priority denies so intent
+is auditable and nothing slips through a future high-priority mistake:
+
+```bash
+gcloud compute firewall-rules create deny-all-ingress \
+  --network=net-perimeter --direction=INGRESS --action=DENY \
+  --rules=all --source-ranges=0.0.0.0/0 --priority=65534
+
+gcloud compute firewall-rules create deny-all-egress \
+  --network=net-perimeter --direction=EGRESS --action=DENY \
+  --rules=all --destination-ranges=0.0.0.0/0 --priority=65534
+```
+
+### Allow ingress only from the known set
+
+```bash
+gcloud compute firewall-rules create allow-allowlist-mgmt \
+  --network=net-perimeter --direction=INGRESS --action=ALLOW \
+  --rules=tcp:22,tcp:3389,tcp:443 \
+  --source-ranges="$ALLOWLIST" \
+  --target-tags=perimeter --priority=1000
+```
+
+Tag workload VMs with `--tags=perimeter` so this rule applies to them. **No rule
+uses `0.0.0.0/0` as an allowed source** — the only allowed sources are the known
+ranges.
+
+### Allow needed egress (Google APIs + internal) — still no open egress
+
+```bash
+# Private Google Access uses the restricted VIP range 199.36.153.4/30
+gcloud compute firewall-rules create allow-egress-google-apis \
+  --network=net-perimeter --direction=EGRESS --action=ALLOW \
+  --rules=tcp:443 --destination-ranges=199.36.153.4/30 \
+  --target-tags=perimeter --priority=1000
+
+gcloud compute firewall-rules create allow-internal \
+  --network=net-perimeter --direction=INGRESS --action=ALLOW \
+  --rules=all --source-ranges=10.0.0.0/16 --priority=1000
+```
+
+### Org/folder scale — one hierarchical policy as the shared allowlist
+
+To make the known set a single object enforced across many projects:
+
+```bash
+gcloud compute firewall-policies create \
+  --organization=<ORG_ID> --short-name=perimeter-allowlist
+
+gcloud compute firewall-policies rules create 1000 \
+  --firewall-policy=<POLICY_ID> --action=allow --direction=INGRESS \
+  --layer4-configs=tcp:22,tcp:3389,tcp:443 \
+  --src-ip-ranges="$ALLOWLIST"
+
+gcloud compute firewall-policies associations create \
+  --firewall-policy=<POLICY_ID> --organization=<ORG_ID>
+```
+
+Editing this one policy changes the allowlist for every associated
+project/folder at once.
+
+> **To reach internal-only VMs without any public ingress**, use **IAP TCP
+> forwarding** (`gcloud compute ssh --tunnel-through-iap`) — add an ingress allow
+> for IAP's range `35.235.240.0/20` instead of exposing 22 publicly — or a
+> **Cloud VPN / Interconnect**, in which case the allowlist is your on-prem /
+> client CIDRs and admin traffic arrives over the tunnel.
+
+---
+
+## 3. Private access to Google services ("accessed locally to the VPC")
+
+Three complementary mechanisms:
+
+### 3a. Private Google Access + restricted VIP (API calls stay internal)
+
+Route `*.googleapis.com` to the **restricted VIP** `199.36.153.4/30` and back it
+with a private DNS zone, so API traffic never touches a public IP:
+
+```bash
+# Route the restricted VIP via the default internet gateway (internal path)
+gcloud compute routes create route-restricted-apis \
+  --network=net-perimeter --destination-range=199.36.153.4/32 \
+  --next-hop-gateway=default-internet-gateway --priority=1000
+
+# Private DNS: make googleapis.com resolve to the restricted VIP
+gcloud dns managed-zones create zone-googleapis \
+  --dns-name=googleapis.com. --networks=net-perimeter \
+  --visibility=private --description="restricted googleapis"
+
+gcloud dns record-sets create restricted.googleapis.com. --zone=zone-googleapis \
+  --type=A --ttl=300 --rrdatas=199.36.153.4,199.36.153.5,199.36.153.6,199.36.153.7
+gcloud dns record-sets create "*.googleapis.com." --zone=zone-googleapis \
+  --type=CNAME --ttl=300 --rrdatas=restricted.googleapis.com.
+```
+
+### 3b. Private Service Connect endpoint for all Google APIs
+
+A single internal PSC endpoint address for the Google API bundle:
+
+```bash
+gcloud compute addresses create psc-google-apis \
+  --global --purpose=PRIVATE_SERVICE_CONNECT --addresses=10.0.0.100 \
+  --network=net-perimeter
+
+gcloud compute forwarding-rules create psc-google-apis \
+  --global --network=net-perimeter --address=psc-google-apis \
+  --target-google-apis-bundle=all-apis
+```
+
+### 3c. Private Service Access for managed databases (Cloud SQL, etc.)
+
+Cloud SQL, Memorystore and similar are reached over a peered private range:
+
+```bash
+gcloud compute addresses create google-managed-services \
+  --global --purpose=VPC_PEERING --prefix-length=16 --network=net-perimeter
+
+gcloud services vpc-peerings connect \
+  --service=servicenetworking.googleapis.com \
+  --ranges=google-managed-services --network=net-perimeter
+
+# Cloud SQL with a PRIVATE IP only (no public IP)
+gcloud sql instances create sql-perimeter \
+  --database-version=POSTGRES_15 --region=$REGION \
+  --network=net-perimeter --no-assign-ip --tier=db-custom-1-3840
+```
+
+`--no-assign-ip` means the instance has no public address; it is reachable only
+from inside the VPC over the peered range.
+
+---
+
+## 4. VPC Service Controls — the control-plane perimeter
+
+Firewalls stop packets; **VPC Service Controls** stops data exfiltration at the
+API layer, so even valid credentials can't copy a bucket to a project outside the
+perimeter. Draw a **service perimeter** around the project and its services:
+
+```bash
+# Requires an Access Context Manager policy on the org.
+gcloud access-context-manager perimeters create perimeter-prod \
+  --title="perimeter-prod" --resources=projects/<PROJECT_NUMBER> \
+  --restricted-services=storage.googleapis.com,sqladmin.googleapis.com,secretmanager.googleapis.com \
+  --policy=<ACCESS_POLICY_ID>
+```
+
+Pair it with an **access level** that only admits your known IP ranges, so the
+same allowlist governs the control plane:
+
+```bash
+cat > /tmp/allowlist-level.yaml <<'YAML'
+- ipSubnetworks:
+    - 203.0.113.0/24
+    - 198.51.100.7/32
+    - 192.0.2.10/32
+YAML
+gcloud access-context-manager levels create known-ips \
+  --title="Known IPs" --basic-level-spec=/tmp/allowlist-level.yaml \
+  --policy=<ACCESS_POLICY_ID>
+```
+
+Then require `known-ips` on the perimeter's ingress policy. Now API access is
+restricted to the same known set as the network.
+
+---
+
+## 5. Private DNS for your own names
+
+```bash
+gcloud dns managed-zones create zone-internal \
+  --dns-name=internal.perimeter. --networks=net-perimeter \
+  --visibility=private --description="internal names"
+
+gcloud dns record-sets create app.internal.perimeter. --zone=zone-internal \
+  --type=A --ttl=300 --rrdatas=10.0.1.10
+```
+
+---
+
+## 6. Deny public exposure by policy (defense in depth)
+
+Use **Organization Policy** constraints so no future change can expose assets:
+
+```bash
+# No external IPs on VMs
+gcloud resource-manager org-policies enable-enforce \
+  compute.vmExternalIpAccess --project=$PROJECT
+# Restrict/forbid public IPs on Cloud SQL
+gcloud resource-manager org-policies enable-enforce \
+  sql.restrictPublicIp --project=$PROJECT
+# Prevent public access to buckets / disable domain-restricted sharing bypass
+gcloud resource-manager org-policies enable-enforce \
+  storage.publicAccessPrevention --project=$PROJECT
+# Restrict which VPCs/shared-VPCs and remove default network at project creation
+gcloud resource-manager org-policies enable-enforce \
+  compute.skipDefaultNetworkCreation --project=$PROJECT
+```
+
+Combine with IAM least privilege and the VPC-SC perimeter from §4.
+
+---
+
+## 7. Verify the perimeter
+
+```bash
+# 1. From an ALLOWLISTED source: management/app ports connect.
+nc -vz <vm-or-lb-ip> 443                      # expect success
+
+# 2. From a NON-allowlisted source: refused / times out.
+nc -vz <vm-or-lb-ip> 22                        # expect fail (or use IAP only)
+
+# 3. From a VM INSIDE the VPC (no external IP): Google APIs resolve privately and
+#    the open internet is not reachable.
+nslookup storage.googleapis.com                # -> 199.36.153.x (restricted VIP)
+gcloud storage ls                              # succeeds over private access
+curl -m 5 https://example.com                  # expect timeout (egress denied)
+
+# 4. Cloud SQL has no public endpoint:
+gcloud sql instances describe sql-perimeter \
+  --format='value(ipAddresses[].type)'         # PRIVATE only, no PRIMARY/public
+```
+
+---
+
+## 8. Teardown
+
+```bash
+# Reverse order: SQL -> PSC/forwarding -> peering -> firewall -> subnet -> VPC
+gcloud sql instances delete sql-perimeter -q
+gcloud compute forwarding-rules delete psc-google-apis --global -q
+gcloud compute addresses delete psc-google-apis --global -q
+gcloud compute firewall-rules delete allow-allowlist-mgmt allow-internal \
+  allow-egress-google-apis deny-all-ingress deny-all-egress -q
+gcloud compute networks subnets delete snet-app --region=$REGION -q
+gcloud compute networks delete net-perimeter -q
+```
+
+---
+
+## Doing it by hand (Google Cloud console)
+
+Everything in §1–§6 can be built in the **Google Cloud console**
+(console.cloud.google.com). **Select your project** first (project picker, top
+bar).
+
+### A. VPC + subnet
+1. **VPC network ▸ VPC networks ▸ Create VPC network**. Name `net-perimeter`.
+   Subnet creation mode **Custom**. Add a subnet: Name `snet-app`, Region, IPv4
+   `10.0.1.0/24`, **Private Google Access = On**. Leave the suggested firewall
+   rules **unchecked**. Dynamic routing *Regional* → **Create**.
+
+### B. Firewall (allowlist + default-deny)
+2. **VPC network ▸ Firewall ▸ Create firewall rule** — *deny-all ingress*: Name
+   `deny-all-ingress`, Network `net-perimeter`, Priority `65534`, Direction
+   *Ingress*, Action **Deny**, Targets *All instances in the network*, Source
+   IPv4 ranges `0.0.0.0/0`, Protocols/ports **Deny all** → **Create**. (Repeat
+   with Direction *Egress* for `deny-all-egress` if desired.)
+3. **Create firewall rule** — *allow from allowlist*: Name `allow-allowlist-mgmt`,
+   Priority `1000`, Direction *Ingress*, Action **Allow**, Targets **Specified
+   target tags** → tag `perimeter`, Source IPv4 ranges
+   `203.0.113.0/24,198.51.100.7/32,192.0.2.10/32`, Protocols/ports **tcp**
+   `22,3389,443` → **Create**.
+4. *(Org scale)* **VPC network ▸ Firewall policies** → create a hierarchical
+   policy with the same allow rule and associate it to the org/folder — one
+   shared allowlist object.
+
+### C. VMs with no external IP
+5. **Compute Engine ▸ VM instances ▸ Create**. Add **Network tag** `perimeter`.
+   Under **Networking ▸ Network interfaces**: network `net-perimeter`, subnet
+   `snet-app`, **External IPv4 address = None** → **Create**.
+6. To reach a VM with no public IP, use **IAP**: ensure a firewall rule allows
+   `35.235.240.0/20` on 22/3389 to the `perimeter` tag, grant your user the
+   **IAP-secured Tunnel User** role, then use the instance's **SSH ▸ Open in
+   browser window** (it tunnels through IAP).
+
+### D. Private access to Google services
+7. **VPC network ▸ Routes ▸ Create route**: Name `route-restricted-apis`, Network
+   `net-perimeter`, Destination `199.36.153.4/32`, Next hop **Default internet
+   gateway** → **Create**.
+8. **Network services ▸ Cloud DNS ▸ Create zone**: *Private*, Zone name
+   `googleapis`, DNS name `googleapis.com.`, Network `net-perimeter`. Add an
+   **A** record set `restricted.googleapis.com.` → `199.36.153.4`…`.7`, and a
+   **CNAME** `*.googleapis.com.` → `restricted.googleapis.com.`.
+9. *(PSC endpoint)* **Network services ▸ Private Service Connect ▸ Endpoints ▸
+   Connect endpoint** → Target **All Google APIs** (all-apis), reserve an
+   internal IP (e.g. `10.0.0.100`) in `net-perimeter` → **Add**.
+
+### E. Private managed database (Cloud SQL)
+10. **VPC network ▸ Private service connection / Private services access ▸
+    Allocate IP range** → name `google-managed-services`, prefix `/16`; then
+    **Create connection** to `servicenetworking.googleapis.com`.
+11. **SQL ▸ Create instance ▸ PostgreSQL**. Under **Connections**: tick **Private
+    IP**, Network `net-perimeter`; **untick Public IP** → **Create**.
+
+### F. Control-plane perimeter + org policy
+12. **Security ▸ VPC Service Controls** → **Create perimeter** → add your project
+    → restricted services (Cloud Storage, Cloud SQL Admin, Secret Manager).
+    Create an **Access level** (Access Context Manager) admitting only your
+    allowlist CIDRs, and require it on the perimeter's ingress policy.
+13. **IAM & Admin ▸ Organization policies** → enforce `compute.vmExternalIpAccess`
+    (deny), `sql.restrictPublicIp`, `storage.publicAccessPrevention`.
+
+### G. Verify in the console
+14. **Compute Engine ▸ VM ▸ (instance) ▸ Details** → **External IP = None**.
+15. **VPC network ▸ Firewall** → `allow-allowlist-mgmt` sources are your CIDRs;
+    `deny-all-ingress` present.
+16. **SQL ▸ (instance) ▸ Connections** → **Public IP** off, a Private IP assigned.
+17. **Cloud DNS ▸ googleapis** → the A/CNAME records exist; **VPC Service
+    Controls** shows the perimeter enforced.
+
+---
+
+## Checklist
+
+- [ ] Custom-mode VPC; subnet has **Private Google Access** enabled.
+- [ ] Default-deny ingress **and** egress rules present at low priority.
+- [ ] The known allowlist is one object (a `--source-ranges` list / hierarchical FW policy); **no** ingress allow uses `0.0.0.0/0`.
+- [ ] VMs created with **no external IP**; admin access via IAP or Cloud VPN/Interconnect.
+- [ ] Google APIs reached via restricted VIP + private DNS and/or a PSC endpoint.
+- [ ] Cloud SQL (and peers) created with `--no-assign-ip` over Private Service Access.
+- [ ] A **VPC Service Controls** perimeter wraps the services, gated by an access level built from the same known IPs.
+- [ ] Org Policy forbids external IPs and public SQL / bucket access.
+- [ ] Verification §7 passes from both an allowlisted and a non-allowlisted source.
+
+---
+
+## Trademarks
+
+"Google Cloud" and the Google Cloud logo are trademarks of Google LLC. The badge
+in this document is a simplified, stylized representation used only to identify
+the platform this guide targets — it is **not** an official Google asset. For
+official brand assets and the conditions for their use, see Google's brand and
+trademark guidelines.

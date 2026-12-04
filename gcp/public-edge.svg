@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 720" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="ge-ac" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#1A73E8"/></marker>
+    <marker id="ge-gy" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#64748B"/></marker>
+    <marker id="ge-rd" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#E53E3E"/></marker>
+  </defs>
+  <rect x="0" y="0" width="1000" height="720" fill="#FFFFFF"/>
+
+  <text x="40" y="44" font-size="23" font-weight="700" fill="#1A202C">GCP — Public edge in front of the private backend</text>
+  <text x="40" y="70" font-size="14" fill="#5A6472">External App LB + Cloud Armor + Cloud CDN &#8594; private Cloud Run &#183; Cloud NGFW egress</text>
+
+  <rect x="410" y="90" width="180" height="40" rx="20" fill="#EEF2F7" stroke="#94A3B8"/>
+  <text x="500" y="115" font-size="14" font-weight="700" fill="#334155" text-anchor="middle">Public users</text>
+  <line x1="500" y1="130" x2="500" y2="149" stroke="#1A73E8" stroke-width="2.5" marker-end="url(#ge-ac)"/>
+
+  <rect x="180" y="150" width="640" height="66" rx="12" fill="#1A73E8" fill-opacity="0.07" stroke="#1A73E8" stroke-width="2"/>
+  <text x="206" y="180" font-size="15" font-weight="700" fill="#1A202C">Global External Application LB &#183; Cloud CDN + TLS</text>
+  <text x="206" y="201" font-size="12" fill="#5A6472">anycast, Google edge, managed certs</text>
+  <rect x="566" y="164" width="234" height="38" rx="19" fill="#FEF3C7" stroke="#D97706"/>
+  <text x="683" y="188" font-size="11.5" font-weight="700" fill="#92400E" text-anchor="middle">Cloud Armor &#183; OWASP + rate + DDoS</text>
+  <line x1="500" y1="216" x2="500" y2="231" stroke="#1A73E8" stroke-width="2.5" marker-end="url(#ge-ac)"/>
+  <text x="512" y="228" font-size="11" fill="#5A6472">Serverless NEG &#8594; backend</text>
+
+  <rect x="120" y="232" width="760" height="182" rx="16" fill="#1A73E8" fill-opacity="0.04" stroke="#1A73E8" stroke-width="2.5" stroke-dasharray="9 6"/>
+  <rect x="120" y="232" width="250" height="30" rx="10" fill="#1A73E8"/>
+  <text x="136" y="252" font-size="13" font-weight="700" fill="#FFFFFF">Edge / Host VPC &#183; 10.1.0.0/16</text>
+
+  <rect x="150" y="282" width="330" height="112" rx="10" fill="#FFFFFF" stroke="#1A73E8" stroke-width="1.5"/>
+  <rect x="150" y="282" width="6" height="112" rx="3" fill="#1A73E8"/>
+  <text x="172" y="312" font-size="15" font-weight="700" fill="#1A202C">Load balancer front end</text>
+  <text x="172" y="334" font-size="12" fill="#5A6472">URL map + HTTPS proxy</text>
+  <text x="172" y="353" font-size="12" fill="#5A6472">Cloud CDN caching</text>
+  <text x="172" y="375" font-size="12" font-weight="600" fill="#174EA6">+ optional Identity-Aware Proxy</text>
+
+  <rect x="510" y="282" width="330" height="112" rx="10" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.5"/>
+  <text x="532" y="312" font-size="15" font-weight="700" fill="#1A202C">Cloud NGFW + Cloud IDS</text>
+  <text x="532" y="334" font-size="12" fill="#5A6472">firewall policy, FQDN egress</text>
+  <text x="532" y="353" font-size="12" fill="#5A6472">intrusion detection (mirror)</text>
+  <text x="532" y="375" font-size="12" fill="#5A6472">Cloud NAT &#8594; internet (egress)</text>
+
+  <line x1="500" y1="414" x2="500" y2="451" stroke="#64748B" stroke-width="2.5" marker-end="url(#ge-gy)"/>
+  <text x="512" y="438" font-size="11" fill="#64748B">serverless NEG / connector</text>
+
+  <rect x="120" y="452" width="760" height="210" rx="16" fill="#334155" fill-opacity="0.04" stroke="#64748B" stroke-width="2.5" stroke-dasharray="9 6"/>
+  <rect x="120" y="452" width="300" height="30" rx="10" fill="#334155"/>
+  <text x="136" y="472" font-size="13" font-weight="700" fill="#FFFFFF">Private backend &#183; VPC 10.0.0.0/16</text>
+  <rect x="690" y="458" width="178" height="30" rx="15" fill="#FEF2F2" stroke="#E53E3E"/>
+  <text x="779" y="478" font-size="10.5" font-weight="700" fill="#B91C1C" text-anchor="middle">LB-only ingress &#183; no public IP</text>
+
+  <rect x="150" y="502" width="300" height="128" rx="10" fill="#FFFFFF" stroke="#1A73E8" stroke-width="1.5"/>
+  <rect x="150" y="502" width="6" height="128" rx="3" fill="#1A73E8"/>
+  <text x="172" y="532" font-size="15" font-weight="700" fill="#1A202C">Cloud Run service</text>
+  <text x="172" y="555" font-size="12" fill="#5A6472">ingress: internal +</text>
+  <text x="172" y="574" font-size="12" fill="#5A6472">cloud load balancing</text>
+  <text x="172" y="592" font-size="12" fill="#5A6472">no public run.app access</text>
+  <text x="172" y="616" font-size="11" fill="#64748B">admin: IP allowlist (baseline)</text>
+
+  <line x1="450" y1="566" x2="468" y2="566" stroke="#64748B" stroke-width="2" marker-end="url(#ge-gy)"/>
+  <rect x="470" y="502" width="180" height="128" rx="10" fill="#FFFFFF" stroke="#1A73E8" stroke-width="1.5"/>
+  <text x="490" y="532" font-size="13" font-weight="700" fill="#1A202C">Private</text>
+  <text x="490" y="551" font-size="13" font-weight="700" fill="#1A202C">Service Access</text>
+  <text x="490" y="574" font-size="12" fill="#5A6472">private IP</text>
+  <text x="490" y="592" font-size="12" fill="#5A6472">Cloud DNS</text>
+
+  <line x1="650" y1="566" x2="666" y2="566" stroke="#64748B" stroke-width="2" marker-end="url(#ge-gy)"/>
+  <rect x="668" y="502" width="182" height="128" rx="10" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.5"/>
+  <text x="688" y="532" font-size="13" font-weight="700" fill="#1A202C">Google services</text>
+  <text x="688" y="555" font-size="12" fill="#5A6472">Cloud SQL (private)</text>
+  <text x="688" y="574" font-size="12" fill="#5A6472">Secret Manager</text>
+  <text x="688" y="592" font-size="12" fill="#5A6472">VPC-SC guarded</text>
+
+  <g font-size="11.5" fill="#334155">
+    <line x1="40" y1="696" x2="70" y2="696" stroke="#1A73E8" stroke-width="2.5" marker-end="url(#ge-ac)"/>
+    <text x="78" y="700">public ingress (WAF-filtered)</text>
+    <rect x="320" y="689" width="14" height="14" rx="3" fill="#FEF3C7" stroke="#D97706"/>
+    <text x="340" y="700">WAF / firewall inspection</text>
+    <line x1="560" y1="696" x2="590" y2="696" stroke="#64748B" stroke-width="2" marker-end="url(#ge-gy)"/>
+    <text x="598" y="700">private, in-VPC</text>
+    <rect x="740" y="689" width="14" height="14" rx="3" fill="#FEF2F2" stroke="#E53E3E"/>
+    <text x="760" y="700">no direct path to app</text>
+  </g>
+</svg>

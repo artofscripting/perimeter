@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 560" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="c-green" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#2F855A"/></marker>
+    <marker id="c-gray" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#64748B"/></marker>
+    <marker id="c-red" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#E53E3E"/></marker>
+  </defs>
+
+  <rect x="0" y="0" width="1000" height="560" fill="#FFFFFF"/>
+
+  <text x="40" y="44" font-size="24" font-weight="700" fill="#1A202C">One model across AWS &#183; Azure &#183; GCP</text>
+  <text x="40" y="70" font-size="14" fill="#5A6472">Known-IP allowlist in &#8594; one VPC, all assets private &#8594; services reached over private endpoints</text>
+
+  <!-- Internet blocked badge -->
+  <rect x="700" y="22" width="260" height="60" rx="10" fill="#FEF2F2" stroke="#E53E3E" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="720" y="48" font-size="14" font-weight="700" fill="#B91C1C">Public Internet</text>
+  <text x="720" y="68" font-size="12" fill="#B91C1C">unreachable</text>
+  <line x1="830" y1="84" x2="830" y2="118" stroke="#E53E3E" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#c-red)"/>
+  <circle cx="830" cy="100" r="9" fill="#FFFFFF" stroke="#E53E3E" stroke-width="1.5"/>
+  <line x1="825" y1="95" x2="835" y2="105" stroke="#E53E3E" stroke-width="1.5"/>
+
+  <!-- Allowlist panel -->
+  <rect x="40" y="150" width="240" height="250" rx="12" fill="#F8FAFC" stroke="#334155" stroke-width="2"/>
+  <text x="60" y="180" font-size="13" font-weight="700" fill="#334155" letter-spacing="1">KNOWN NETWORKS</text>
+  <text x="60" y="199" font-size="11" fill="#5A6472">one allowlist object</text>
+  <g font-size="13" fill="#1A202C">
+    <rect x="60" y="210" width="200" height="32" rx="8" fill="#FFFFFF" stroke="#D5DEEA"/><text x="72" y="231">HQ&#160;&#160;&#160;&#160;&#160;203.0.113.0/24</text>
+    <rect x="60" y="250" width="200" height="32" rx="8" fill="#FFFFFF" stroke="#D5DEEA"/><text x="72" y="271">VPN&#160;&#160;&#160;198.51.100.7/32</text>
+    <rect x="60" y="290" width="200" height="32" rx="8" fill="#FFFFFF" stroke="#D5DEEA"/><text x="72" y="311">Admin&#160;192.0.2.10/32</text>
+  </g>
+  <text x="60" y="348" font-size="11" fill="#5A6472">AWS: managed prefix list</text>
+  <text x="60" y="366" font-size="11" fill="#5A6472">Azure: IP Group</text>
+  <text x="60" y="384" font-size="11" fill="#5A6472">GCP: firewall source-ranges</text>
+
+  <line x1="282" y1="275" x2="356" y2="275" stroke="#2F855A" stroke-width="2.5" marker-end="url(#c-green)"/>
+  <text x="288" y="266" font-size="11" font-weight="600" fill="#2F855A">allow only</text>
+
+  <!-- VPC boundary -->
+  <rect x="340" y="118" width="620" height="372" rx="16" fill="#334155" fill-opacity="0.04" stroke="#334155" stroke-width="2.5" stroke-dasharray="9 6"/>
+  <rect x="340" y="118" width="230" height="34" rx="10" fill="#334155"/>
+  <text x="358" y="141" font-size="14" font-weight="700" fill="#FFFFFF">VPC / VNet &#183; 10.0.0.0/16</text>
+
+  <!-- workloads -->
+  <rect x="380" y="200" width="250" height="110" rx="10" fill="#FFFFFF" stroke="#334155" stroke-width="1.5"/>
+  <rect x="380" y="200" width="6" height="110" rx="3" fill="#334155"/>
+  <text x="404" y="234" font-size="15" font-weight="700" fill="#1A202C">Private workloads</text>
+  <text x="404" y="258" font-size="12" fill="#5A6472">no public / external IP</text>
+  <text x="404" y="278" font-size="12" fill="#5A6472">mgmt + app ports</text>
+  <text x="404" y="296" font-size="12" fill="#5A6472">&#8592; allowlist only</text>
+
+  <line x1="505" y1="310" x2="505" y2="368" stroke="#64748B" stroke-width="2" marker-end="url(#c-gray)"/>
+  <text x="515" y="344" font-size="11" fill="#64748B">in-VPC only</text>
+
+  <!-- endpoints -->
+  <rect x="380" y="370" width="250" height="100" rx="10" fill="#FFFFFF" stroke="#334155" stroke-width="1.5"/>
+  <text x="404" y="400" font-size="14" font-weight="700" fill="#1A202C">Private endpoints</text>
+  <text x="404" y="422" font-size="12" fill="#5A6472">PrivateLink / Private Link /</text>
+  <text x="404" y="440" font-size="12" fill="#5A6472">Private Service Connect</text>
+  <text x="404" y="460" font-size="11" font-weight="600" fill="#334155">+ private DNS</text>
+
+  <line x1="630" y1="420" x2="668" y2="420" stroke="#64748B" stroke-width="2" marker-end="url(#c-gray)"/>
+  <text x="624" y="410" font-size="11" fill="#64748B">private</text>
+
+  <rect x="672" y="370" width="250" height="100" rx="10" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.5"/>
+  <text x="696" y="400" font-size="14" font-weight="700" fill="#1A202C">Managed services</text>
+  <text x="696" y="422" font-size="12" fill="#5A6472">databases, storage, secrets</text>
+  <text x="696" y="440" font-size="12" fill="#5A6472">public access disabled</text>
+  <text x="696" y="460" font-size="12" fill="#5A6472">resolve to private IPs</text>
+
+  <!-- Legend -->
+  <g font-size="12" fill="#334155">
+    <line x1="40" y1="520" x2="72" y2="520" stroke="#2F855A" stroke-width="2.5" marker-end="url(#c-green)"/>
+    <text x="80" y="524">allowed from allowlist</text>
+    <line x1="270" y1="520" x2="302" y2="520" stroke="#64748B" stroke-width="2" marker-end="url(#c-gray)"/>
+    <text x="310" y="524">private, in-VPC</text>
+    <line x1="470" y1="520" x2="502" y2="520" stroke="#E53E3E" stroke-width="2" stroke-dasharray="4 4" marker-end="url(#c-red)"/>
+    <text x="510" y="524">blocked / no public access</text>
+  </g>
+</svg>

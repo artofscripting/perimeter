@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 650" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="az-green" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#2F855A"/></marker>
+    <marker id="az-gray" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#64748B"/></marker>
+    <marker id="az-red" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#E53E3E"/></marker>
+  </defs>
+
+  <rect x="0" y="0" width="1000" height="650" fill="#FFFFFF"/>
+
+  <text x="40" y="44" font-size="24" font-weight="700" fill="#1A202C">Azure &#8212; Locked-down VNet, access by IP allowlist</text>
+  <text x="40" y="70" font-size="14" fill="#5A6472">No bastion &#183; all assets private in one VNet &#183; services reached over Private Link</text>
+
+  <!-- Internet blocked badge -->
+  <rect x="700" y="22" width="260" height="60" rx="10" fill="#FEF2F2" stroke="#E53E3E" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="720" y="48" font-size="14" font-weight="700" fill="#B91C1C">Public Internet</text>
+  <text x="720" y="68" font-size="12" fill="#B91C1C">public network access: Disabled</text>
+  <line x1="830" y1="84" x2="830" y2="108" stroke="#E53E3E" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#az-red)"/>
+  <circle cx="830" cy="96" r="9" fill="#FFFFFF" stroke="#E53E3E" stroke-width="1.5"/>
+  <line x1="825" y1="91" x2="835" y2="101" stroke="#E53E3E" stroke-width="1.5"/>
+
+  <!-- Allowlist panel -->
+  <rect x="40" y="150" width="230" height="220" rx="12" fill="#F8FAFC" stroke="#0078D4" stroke-width="2"/>
+  <text x="58" y="180" font-size="13" font-weight="700" fill="#0B5394" letter-spacing="1">KNOWN NETWORKS</text>
+  <text x="58" y="199" font-size="11" fill="#5A6472">the one allowlist object</text>
+  <g font-size="13" fill="#1A202C">
+    <rect x="58" y="210" width="194" height="34" rx="8" fill="#FFFFFF" stroke="#D5DEEA"/><text x="70" y="232">HQ&#160;&#160;&#160;&#160;&#160;203.0.113.0/24</text>
+    <rect x="58" y="252" width="194" height="34" rx="8" fill="#FFFFFF" stroke="#D5DEEA"/><text x="70" y="274">VPN&#160;&#160;&#160;198.51.100.7/32</text>
+    <rect x="58" y="294" width="194" height="34" rx="8" fill="#FFFFFF" stroke="#D5DEEA"/><text x="70" y="316">Admin&#160;192.0.2.10/32</text>
+  </g>
+  <text x="58" y="352" font-size="12" font-weight="600" fill="#0B5394">= Azure IP Group</text>
+
+  <line x1="272" y1="259" x2="366" y2="259" stroke="#2F855A" stroke-width="2.5" marker-end="url(#az-green)"/>
+  <text x="278" y="250" font-size="11" font-weight="600" fill="#2F855A">allow only</text>
+
+  <!-- VNet boundary -->
+  <rect x="315" y="108" width="645" height="474" rx="16" fill="#0078D4" fill-opacity="0.05" stroke="#0078D4" stroke-width="2.5" stroke-dasharray="9 6"/>
+  <rect x="315" y="108" width="196" height="34" rx="10" fill="#0078D4"/>
+  <text x="332" y="131" font-size="14" font-weight="700" fill="#FFFFFF">VNet &#183; 10.0.0.0/16</text>
+
+  <!-- App subnet -->
+  <rect x="350" y="170" width="560" height="155" rx="12" fill="#F5F8FC" stroke="#CBD5E1" stroke-width="1.5"/>
+  <text x="368" y="196" font-size="13" font-weight="700" fill="#334155">snet-app &#183; 10.0.1.0/24</text>
+  <rect x="366" y="210" width="6" height="94" rx="3" fill="#0078D4"/>
+  <rect x="366" y="210" width="260" height="94" rx="10" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.5"/>
+  <text x="392" y="242" font-size="15" font-weight="700" fill="#1A202C">Virtual Machines</text>
+  <text x="392" y="265" font-size="12" fill="#5A6472">no public IP</text>
+  <text x="392" y="286" font-size="12" fill="#5A6472">SSH / RDP / 443 &#8592; allowlist (NSG)</text>
+  <rect x="650" y="210" width="240" height="94" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  <text x="672" y="242" font-size="14" font-weight="700" fill="#1A202C">Azure Firewall (optional)</text>
+  <text x="672" y="265" font-size="12" fill="#5A6472">IP Group = source</text>
+  <text x="672" y="286" font-size="12" fill="#5A6472">single choke point</text>
+
+  <line x1="496" y1="304" x2="496" y2="388" stroke="#64748B" stroke-width="2" marker-end="url(#az-gray)"/>
+  <text x="506" y="352" font-size="11" fill="#64748B">in-VNet only</text>
+
+  <!-- Private endpoint subnet -->
+  <rect x="350" y="390" width="560" height="170" rx="12" fill="#F5F8FC" stroke="#CBD5E1" stroke-width="1.5"/>
+  <text x="368" y="416" font-size="13" font-weight="700" fill="#334155">snet-pe &#183; 10.0.2.0/24</text>
+  <rect x="366" y="428" width="250" height="120" rx="10" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.5"/>
+  <text x="386" y="454" font-size="14" font-weight="700" fill="#1A202C">Private Endpoints</text>
+  <text x="386" y="476" font-size="12" fill="#5A6472">Storage &#183; SQL &#183; Key Vault</text>
+  <text x="386" y="495" font-size="12" fill="#5A6472">ACR &#183; Cosmos DB</text>
+  <text x="386" y="514" font-size="12" fill="#5A6472">(Azure Private Link)</text>
+  <text x="386" y="536" font-size="11" font-weight="600" fill="#0B5394">Private DNS Zones</text>
+
+  <line x1="616" y1="488" x2="644" y2="488" stroke="#64748B" stroke-width="2" marker-end="url(#az-gray)"/>
+  <text x="608" y="478" font-size="11" fill="#64748B">private</text>
+
+  <rect x="648" y="428" width="244" height="120" rx="10" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.5"/>
+  <text x="668" y="454" font-size="14" font-weight="700" fill="#1A202C">Managed PaaS</text>
+  <text x="668" y="476" font-size="12" fill="#5A6472">public access Disabled</text>
+  <text x="668" y="495" font-size="12" fill="#5A6472">default-action Deny</text>
+  <text x="668" y="514" font-size="12" fill="#5A6472">resolve to 10.0.2.x</text>
+
+  <!-- Legend -->
+  <g font-size="12" fill="#334155">
+    <line x1="40" y1="618" x2="72" y2="618" stroke="#2F855A" stroke-width="2.5" marker-end="url(#az-green)"/>
+    <text x="80" y="622">allowed from allowlist</text>
+    <line x1="270" y1="618" x2="302" y2="618" stroke="#64748B" stroke-width="2" marker-end="url(#az-gray)"/>
+    <text x="310" y="622">private, in-VNet</text>
+    <line x1="470" y1="618" x2="502" y2="618" stroke="#E53E3E" stroke-width="2" stroke-dasharray="4 4" marker-end="url(#az-red)"/>
+    <text x="510" y="622">blocked / no public access</text>
+  </g>
+</svg>

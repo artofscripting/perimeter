@@ -1,0 +1,318 @@
+<img src="logo.svg" alt="Microsoft Azure" height="52">
+
+# Azure — Public Edge (Web Gateway + WAF + Firewall)
+
+This guide **extends the [Private baseline](README.md)**. The baseline keeps every
+asset private and admits only a known IP allowlist. To serve the *public*
+internet — optionally behind a login — this adds a **hub (edge) VNet** in front of
+the private app VNet:
+
+- A **web gateway** — **Application Gateway v2** — is the regional L7 entry point,
+  with routing, TLS, and an **integrated WAF**.
+- A **WAF + CDN** at the global edge — **Azure Front Door (Premium)** with a **WAF
+  policy** — terminates TLS worldwide, caches, and can reach the backend over
+  **Private Link** so the origin has no public IP.
+- A **firewall** — **Azure Firewall (Premium)** in the hub — inspects and controls
+  egress (FQDN rules, IDPS).
+- The **app stays private** in the app VNet with **public network access
+  disabled**; only the gateway/Front Door can reach it.
+
+> **No CLI access?** Every step below has a click-by-click equivalent in
+> [Doing it by hand (Azure portal)](#doing-it-by-hand-azure-portal).
+
+---
+
+## Reference architecture
+
+![Azure public edge: users hit Front Door+WAF, then Application Gateway (WAF v2) in a hub VNet, which reaches a private App Service over Private Link; Azure Firewall inspects egress](public-edge.svg)
+
+<details>
+<summary>Text version of the diagram</summary>
+
+```
+  Public users
+      │  HTTPS
+      ▼
+ ┌──────────────────────────────┐
+ │ Azure Front Door (Premium)   │  ◀── WAF policy (Default Rule Set + bot + rate limit)
+ │ global TLS + CDN             │
+ └───────────────┬──────────────┘
+                 │  Private Link origin (no public IP) OR public to App Gateway
+                 ▼
+ ┌──────────────────────────── Hub / Edge VNet  10.1.0.0/16 ─────────────────────────┐
+ │  AppGatewaySubnet 10.1.0.0/24   [ Application Gateway v2 + WAF_v2 ]                 │
+ │  AzureFirewallSubnet 10.1.1.0/26 [ Azure Firewall (Premium, IDPS) ] → egress        │
+ └───────────────────────────────┬──────────────────────────────────────────────────┘
+                                 │  VNet peering
+                                 ▼
+ ┌──────────────────────── Private App VNet  10.0.0.0/16  (baseline) ─────────────────┐
+ │  [ App Service / Container Apps / AKS ]  public access Disabled, VNet-integrated     │
+ │  Private Endpoints → SQL / Storage / Key Vault   ·   admin via IP allowlist          │
+ └────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+</details>
+
+**Placeholders to replace**
+
+| Placeholder       | Example          | Meaning                                  |
+| ----------------- | ---------------- | ---------------------------------------- |
+| `LOCATION`        | `eastus`         | Target region                            |
+| `RG`              | `rg-perimeter`   | Resource group (baseline)                |
+| `10.1.0.0/16`     | —                | Hub/edge VNet CIDR (no overlap)          |
+| `app.example.com` | —                | Public hostname                          |
+
+```bash
+LOCATION=eastus; RG=rg-perimeter
+```
+
+---
+
+## 1. Create the hub/edge VNet
+
+```bash
+az network vnet create -g $RG -n vnet-edge --address-prefixes 10.1.0.0/16 \
+  --subnet-name AppGatewaySubnet --subnet-prefixes 10.1.0.0/24
+az network vnet subnet create -g $RG --vnet-name vnet-edge \
+  -n AzureFirewallSubnet --address-prefixes 10.1.1.0/26
+```
+
+Peer it to the baseline app VNet (both directions):
+
+```bash
+az network vnet peering create -g $RG -n edge-to-app --vnet-name vnet-edge \
+  --remote-vnet vnet-perimeter --allow-vnet-access
+az network vnet peering create -g $RG -n app-to-edge --vnet-name vnet-perimeter \
+  --remote-vnet vnet-edge --allow-vnet-access
+```
+
+---
+
+## 2. The web gateway (Application Gateway v2 + WAF)
+
+```bash
+az network public-ip create -g $RG -n pip-agw --sku Standard --allocation-method Static
+
+# WAF policy with the managed Default Rule Set in Prevention mode
+az network application-gateway waf-policy create -g $RG -n waf-agw
+az network application-gateway waf-policy managed-rule rule-set add -g $RG \
+  --policy-name waf-agw --type OWASP --version 3.2
+az network application-gateway waf-policy policy-setting update -g $RG \
+  --policy-name waf-agw --state Enabled --mode Prevention
+
+az network application-gateway create -g $RG -n agw-perimeter -l $LOCATION \
+  --sku WAF_v2 --public-ip-address pip-agw --vnet-name vnet-edge --subnet AppGatewaySubnet \
+  --waf-policy waf-agw --priority 100 \
+  --servers <app-private-fqdn-or-ip> \
+  --http-settings-protocol Https --frontend-port 443 \
+  --cert-file app.pfx --cert-password '<pfx-pw>'
+```
+
+The backend pool is the **private** app (its private endpoint FQDN or private IP
+over peering). The app itself has **no public IP**.
+
+---
+
+## 3. WAF + CDN at the global edge (Azure Front Door Premium)
+
+Front Door Premium adds a global WAF, TLS, caching — and can reach the origin
+over **Private Link**, so the backend never needs a public endpoint.
+
+```bash
+az afd profile create -g $RG --profile-name afd-perimeter --sku Premium_AzureFrontDoor
+
+# WAF policy (managed DRS + bot protection + rate limit) associated to the endpoint
+az network front-door waf-policy create -g $RG -n wafAfd --sku Premium_AzureFrontDoor --mode Prevention
+az network front-door waf-policy managed-rules add -g $RG --policy-name wafAfd \
+  --type Microsoft_DefaultRuleSet --version 2.1
+az network front-door waf-policy managed-rules add -g $RG --policy-name wafAfd \
+  --type Microsoft_BotManagerRuleSet --version 1.0
+
+az afd endpoint create -g $RG --profile-name afd-perimeter --endpoint-name app
+# Origin group + origin = the App Gateway public IP, or an App Service via Private Link:
+az afd origin-group create -g $RG --profile-name afd-perimeter --origin-group-name og --probe-path /healthz --probe-protocol Https
+az afd origin create -g $RG --profile-name afd-perimeter --origin-group-name og --origin-name app \
+  --host-name <origin-host> --https-port 443 --priority 1 --weight 1 \
+  --enable-private-link true --private-link-location $LOCATION \
+  --private-link-resource <app-resource-id> --private-link-sub-resource sites
+```
+
+Approve the Private Link connection request on the app (Networking blade), add
+your custom domain + managed cert, and set the WAF policy on the endpoint's
+security policy.
+
+---
+
+## 4. The firewall (Azure Firewall in the hub)
+
+```bash
+az network firewall create -g $RG -n fw-edge -l $LOCATION --tier Premium
+az network public-ip create -g $RG -n pip-fw --sku Standard --allocation-method Static
+az network firewall ip-config create -g $RG -f fw-edge -n fwconfig \
+  --public-ip-address pip-fw --vnet-name vnet-edge
+
+# Application rule: allow egress only to approved FQDNs
+az network firewall application-rule create -g $RG -f fw-edge \
+  --collection-name egress-allow --name approved --priority 100 --action Allow \
+  --protocols Https=443 --source-addresses 10.0.0.0/16 \
+  --target-fqdns api.stripe.com '*.blob.core.windows.net'
+```
+
+Add a **route table** on the app subnet sending `0.0.0.0/0` to the firewall's
+private IP, so all app egress is inspected (FQDN filtering + Premium IDPS).
+
+---
+
+## Recommended pattern for hosting a public app
+
+The lowest-ops, most locked-down Azure stack:
+
+```
+DNS  →  Azure Front Door Premium (+ WAF)  —Private Link→  App Service / Container Apps (private)
+                                                          →  Azure SQL / Storage (private endpoints)
+```
+
+- **Compute: Azure App Service** (or **Container Apps**, or **AKS**) with **public
+  network access = Disabled** and **VNet integration**, reached by Front Door over
+  **Private Link**. No public IP on the app at all.
+- **Front Door Premium** is the single global entry point: WAF, TLS, CDN, DDoS,
+  and private origins — you often don't even need Application Gateway unless you
+  want a second regional WAF/routing tier (defense in depth).
+- **State** in **Azure SQL** / **Storage** / **Cosmos DB**, private endpoints from
+  the baseline.
+- **Secrets** in **Key Vault** (private endpoint); app reads via managed identity.
+- **TLS** with Front Door **managed certificates**; **autoscale** on the App
+  Service plan / Container Apps.
+
+Use Application Gateway + Front Door together only when you need regional WAF,
+mTLS, or complex path routing near the app; otherwise Front Door → private origin
+is simpler and keeps a single edge.
+
+---
+
+## Public apps that need authentication
+
+Authenticate **before** the app, at the platform edge:
+
+### A. App Service / Container Apps "Easy Auth" (recommended, zero code)
+Turn on **Authentication** on the app and add **Microsoft Entra ID** (or Google,
+Facebook, Apple, any OIDC). The platform challenges unauthenticated users and
+passes identity headers/claims to your code.
+
+```bash
+az webapp auth microsoft update -g $RG -n <app-name> \
+  --client-id <entra-app-id> --issuer https://login.microsoftonline.com/<tenant>/v2.0 \
+  --yes
+az webapp auth update -g $RG -n <app-name> --enabled true \
+  --unauthenticated-client-action RedirectToLoginPage
+```
+
+### B. Microsoft Entra ID for customers (CIAM) / External ID
+For public sign-up and social/enterprise federation, back Easy Auth (or your app)
+with **Microsoft Entra External ID**.
+
+### C. Internal apps published to the internet — no inbound ports
+Use **Microsoft Entra Application Proxy** (or Entra Private Access): the app stays
+private, Entra pre-authenticates every user, and a connector makes the outbound
+connection. Ideal "public access, fully authenticated" for employee apps.
+
+### D. APIs
+Front with **Azure API Management** and validate JWTs from Entra/any OIDC
+(`validate-jwt` policy); add rate limits and quotas there.
+
+> Keep Front Door's WAF in front regardless, and keep the app's **public network
+> access Disabled** with Front Door reaching it over Private Link.
+
+---
+
+## Guardrails
+
+- **WAF in Prevention mode** with the managed Default Rule Set; start new custom
+  rules in Detection, then enforce. Enable **rate limiting** and **bot manager**.
+- **Diagnostic settings**: send Front Door/App Gateway WAF logs and Firewall logs
+  to Log Analytics; alert on blocked spikes and backend 5xx.
+- **Azure DDoS Protection** on the public IPs.
+- **Azure Policy**: require WAF on Application Gateways and Front Door; keep the
+  baseline policies (no public IPs on NICs, PaaS public access disabled).
+- **TLS 1.2+ only**; managed certificates; HSTS.
+
+---
+
+## Verify the edge
+
+```bash
+# 1. Public app reachable through Front Door:
+curl -sI https://app.example.com | head -1                 # 200 (or 302 to login)
+# 2. The origin is not reachable directly (public access Disabled / Private Link only):
+curl -sI https://<app-name>.azurewebsites.net | head -1    # 403 / blocked
+# 3. WAF blocks an attack pattern:
+curl -s "https://app.example.com/?q=' OR 1=1--" -o /dev/null -w '%{http_code}\n'   # 403
+# 4. Portal: app Networking shows Public access = Disabled; Front Door Private Link = Approved.
+```
+
+---
+
+## Doing it by hand (Azure portal)
+
+### A. Hub VNet + peering
+1. **Virtual networks ▸ Create** → `vnet-edge`, `10.1.0.0/16`; add subnets
+   **AppGatewaySubnet** `10.1.0.0/24` and **AzureFirewallSubnet** `10.1.1.0/26`.
+2. **vnet-edge ▸ Peerings ▸ + Add** → peer with `vnet-perimeter` (this creates
+   both directions). Allow access both ways.
+
+### B. Web gateway (Application Gateway + WAF)
+3. **Web Application Firewall policies ▸ Create** → `waf-agw`, associate the
+   **OWASP 3.2** managed rule set, Mode **Prevention**.
+4. **Application gateways ▸ Create** → Tier **WAF V2**, VNet `vnet-edge` /
+   **AppGatewaySubnet**, a new Standard public IP, WAF policy `waf-agw`. Backend
+   pool = the app's private FQDN/IP; HTTPS listener with your certificate;
+   routing rule → backend. Create.
+
+### C. Front Door Premium + WAF
+5. **Front Door and CDN profiles ▸ Create ▸ Azure Front Door** (Premium). Add an
+   **endpoint**, an **origin group**, and an **origin** = the App Gateway public
+   IP *or* the App Service via **Private Link** (enable Private Link, then
+   **Approve** the request on the app's Networking blade).
+6. Create a **Front Door WAF policy** (Premium) with the **Default Rule Set** +
+   **Bot Manager** + a **rate-limit** custom rule; attach it via a **Security
+   policy** to the endpoint domain.
+7. Add your **custom domain** + managed certificate on the endpoint.
+
+### D. Firewall
+8. **Firewalls ▸ Create** → `fw-edge`, Premium, in **AzureFirewallSubnet**, new
+   public IP. Add an **Application rule collection** allowing egress only to
+   approved FQDNs. Create a **Route table** on the app subnet: `0.0.0.0/0` →
+   **Virtual appliance** = the firewall's private IP.
+
+### E. Auth
+9. Open the **App Service ▸ Authentication ▸ Add identity provider ▸ Microsoft**
+   (Entra ID). Set **Restrict access = Require authentication**,
+   **Unauthenticated requests = HTTP 302 redirect to login**. Save.
+
+### F. Verify
+10. Browse `https://app.example.com` (app or login); hit the raw
+    `*.azurewebsites.net` host (**blocked**); send a SQLi-looking query (**403**);
+    confirm App Service **Networking ▸ Public network access = Disabled**.
+
+---
+
+## Checklist
+
+- [ ] Hub/edge VNet CIDR doesn't overlap the app VNet; peering is established both ways.
+- [ ] Application Gateway is **WAF_v2** with a managed-rule WAF policy in Prevention.
+- [ ] Front Door Premium fronts the app; origin reached over **Private Link** (no public IP).
+- [ ] A Front Door **WAF policy** (DRS + bot + rate limit) is attached to the endpoint.
+- [ ] Azure Firewall inspects app egress (route table `0.0.0.0/0` → firewall).
+- [ ] App Service/Container Apps **public access Disabled**, VNet-integrated; state via private endpoints.
+- [ ] Authenticated apps use Easy Auth / Entra ID (or Entra App Proxy for internal apps).
+- [ ] WAF/Firewall diagnostics to Log Analytics; DDoS on public IPs; TLS 1.2+.
+- [ ] Verification above passes.
+
+---
+
+## Trademarks
+
+"Microsoft Azure" and the Azure logo are trademarks of the Microsoft group of
+companies. The badge in this document is a simplified, stylized representation
+used only to identify the platform this guide targets — it is **not** an official
+Microsoft asset.

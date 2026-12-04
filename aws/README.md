@@ -1,0 +1,456 @@
+<img src="logo.svg" alt="Amazon Web Services" height="52">
+
+# AWS — Locked-Down VPC, Access Restricted to a Known IP Allowlist
+
+This guide builds an AWS environment where:
+
+1. **Every asset lives inside one VPC** — no workload has a public IP by default.
+2. **There is no bastion/jump host.** Instead, *all* ingress is restricted to a
+   single, centrally-managed **allowlist of known IP/CIDR ranges** (your offices,
+   VPNs, admin workstations). The allowlist lives in one place — a **managed
+   prefix list** — and every security-group rule references it, so the perimeter
+   is defined and updated in exactly one object.
+3. **All AWS services are reached privately from inside the VPC** — managed
+   services (S3, Secrets Manager, SSM, RDS, ECR, …) are consumed over VPC
+   endpoints / PrivateLink and resolve to private IPs. Nothing egresses to a
+   public service endpoint over the internet.
+
+> **No CLI access?** Every step below has a click-by-click equivalent in
+> [Doing it by hand (web console)](#doing-it-by-hand-web-console).
+
+---
+
+## Reference architecture
+
+![AWS locked-down VPC with an IP allowlist and private service endpoints](architecture.svg)
+
+<details>
+<summary>Text version of the diagram</summary>
+
+```
+   Known networks only                 ┌──────────────────────────────────────────┐
+   ┌─────────────────────┐             │              VPC  10.0.0.0/16              │
+   │ HQ    203.0.113.0/24 │            │                                            │
+   │ VPN   198.51.100.7/32│──┐         │  ┌──────────────────────────────────────┐ │
+   │ Admin 192.0.2.10/32  │  │ allow   │  │ Ingress subnet 10.0.0.0/24 (optional) │ │
+   └─────────────────────┘  │ only    │  │  [ALB / public svc]  SG=allowlist only │ │
+            │                └────────▶│  └───────────────────┬──────────────────┘ │
+            │  (or Site-to-Site VPN)   │                      │                     │
+            └─────────────────────────▶│  ┌───────────────────▼──────────────────┐ │
+       Managed prefix list             │  │ App subnet 10.0.1.0/24                 │ │
+       "perimeter-allowlist"           │  │  [Workloads]  (no public IP)           │ │
+       = the single known set          │  └───────────────────┬──────────────────┘ │
+       referenced by every SG rule     │                      │                     │
+                                        │  ┌───────────────────▼──────────────────┐ │
+                                        │  │ Endpoint/Data subnet 10.0.2.0/24       │ │
+                                        │  │  Interface endpoints (PrivateLink):    │ │
+                                        │  │   ssm, secretsmanager, ecr.*, logs,    │ │
+                                        │  │   sts, kms …   Gateway: s3, dynamodb    │ │
+                                        │  │  [RDS] (no public access)              │ │
+                                        │  └───────────────────────────────────────┘ │
+                                        │  Route 53 private hosted zones + Resolver  │
+                                        └──────────────────────────────────────────┘
+```
+
+</details>
+
+**Placeholders to replace**
+
+| Placeholder   | Example                              | Meaning                               |
+| ------------- | ------------------------------------ | ------------------------------------- |
+| `REGION`      | `us-east-1`                          | Target region                         |
+| The allowlist | `203.0.113.0/24`, `198.51.100.7/32`  | Your known-good source ranges         |
+| `10.0.0.0/16` | —                                    | VPC CIDR                              |
+
+```bash
+export AWS_DEFAULT_REGION=us-east-1
+```
+
+---
+
+## 1. Create the VPC and subnets
+
+```bash
+VPC_ID=$(aws ec2 create-vpc \
+  --cidr-block 10.0.0.0/16 \
+  --tag-specifications 'ResourceType=vpc,Tags=[{Key=Name,Value=perimeter-vpc}]' \
+  --query 'Vpc.VpcId' --output text)
+
+# DNS support + hostnames are REQUIRED for interface endpoints and private DNS
+aws ec2 modify-vpc-attribute --vpc-id "$VPC_ID" --enable-dns-support '{"Value":true}'
+aws ec2 modify-vpc-attribute --vpc-id "$VPC_ID" --enable-dns-hostnames '{"Value":true}'
+
+APP_SUBNET=$(aws ec2 create-subnet --vpc-id "$VPC_ID" \
+  --cidr-block 10.0.1.0/24 --availability-zone ${AWS_DEFAULT_REGION}a \
+  --tag-specifications 'ResourceType=subnet,Tags=[{Key=Name,Value=perimeter-app}]' \
+  --query 'Subnet.SubnetId' --output text)
+
+ENDPOINT_SUBNET=$(aws ec2 create-subnet --vpc-id "$VPC_ID" \
+  --cidr-block 10.0.2.0/24 --availability-zone ${AWS_DEFAULT_REGION}a \
+  --tag-specifications 'ResourceType=subnet,Tags=[{Key=Name,Value=perimeter-endpoints}]' \
+  --query 'Subnet.SubnetId' --output text)
+
+# Create the ingress subnet ONLY if you must expose a public-facing service (ALB).
+# For a VPN-only design you can skip it — nothing is internet-facing at all.
+INGRESS_SUBNET=$(aws ec2 create-subnet --vpc-id "$VPC_ID" \
+  --cidr-block 10.0.0.0/24 --availability-zone ${AWS_DEFAULT_REGION}a \
+  --tag-specifications 'ResourceType=subnet,Tags=[{Key=Name,Value=perimeter-ingress}]' \
+  --query 'Subnet.SubnetId' --output text)
+
+echo "VPC=$VPC_ID APP=$APP_SUBNET ENDPOINT=$ENDPOINT_SUBNET INGRESS=$INGRESS_SUBNET"
+```
+
+Do **not** set `--map-public-ip-on-launch` on the app or endpoint subnets. Those
+hold private assets with no public IPs.
+
+---
+
+## 2. Routing
+
+Private route table (no `0.0.0.0/0`) for the app and endpoint subnets:
+
+```bash
+PRIVATE_RT=$(aws ec2 create-route-table --vpc-id "$VPC_ID" \
+  --tag-specifications 'ResourceType=route-table,Tags=[{Key=Name,Value=perimeter-private-rt}]' \
+  --query 'RouteTable.RouteTableId' --output text)
+aws ec2 associate-route-table --route-table-id "$PRIVATE_RT" --subnet-id "$APP_SUBNET"
+aws ec2 associate-route-table --route-table-id "$PRIVATE_RT" --subnet-id "$ENDPOINT_SUBNET"
+```
+
+If you created an ingress subnet, give **only that subnet** an internet-gateway
+route:
+
+```bash
+IGW=$(aws ec2 create-internet-gateway --query 'InternetGateway.InternetGatewayId' --output text)
+aws ec2 attach-internet-gateway --vpc-id "$VPC_ID" --internet-gateway-id "$IGW"
+INGRESS_RT=$(aws ec2 create-route-table --vpc-id "$VPC_ID" --query 'RouteTable.RouteTableId' --output text)
+aws ec2 create-route --route-table-id "$INGRESS_RT" --destination-cidr-block 0.0.0.0/0 --gateway-id "$IGW"
+aws ec2 associate-route-table --route-table-id "$INGRESS_RT" --subnet-id "$INGRESS_SUBNET"
+```
+
+> **VPN-only variant (most locked-down):** skip the IGW and ingress subnet
+> entirely, attach an AWS **Site-to-Site VPN** or **Client VPN**, and let the
+> allowlist below be your on-prem / VPN client CIDRs. Then no asset is ever
+> internet-reachable and all access arrives over the tunnel.
+
+---
+
+## 3. The allowlist — the single "known set of IP/CIDRs"
+
+Put every trusted source range into one **managed prefix list**. This is the
+heart of the design: the perimeter is this one object, and you change access for
+the whole environment by editing it — never by touching individual rules.
+
+```bash
+ALLOWLIST_ID=$(aws ec2 create-managed-prefix-list \
+  --prefix-list-name perimeter-allowlist \
+  --max-entries 50 --address-family IPv4 \
+  --entries \
+     Cidr=203.0.113.0/24,Description="HQ office" \
+     Cidr=198.51.100.7/32,Description="Corp VPN egress" \
+     Cidr=192.0.2.10/32,Description="On-call admin" \
+  --query 'PrefixList.PrefixListId' --output text)
+echo "ALLOWLIST=$ALLOWLIST_ID"
+```
+
+**To change who can reach the environment later**, edit the list once:
+
+```bash
+# Add a range
+aws ec2 modify-managed-prefix-list --prefix-list-id "$ALLOWLIST_ID" \
+  --current-version $(aws ec2 describe-managed-prefix-lists --prefix-list-ids "$ALLOWLIST_ID" \
+      --query 'PrefixLists[0].Version' --output text) \
+  --add-entries Cidr=203.0.113.64/26,Description="New branch office"
+
+# Remove a range
+aws ec2 modify-managed-prefix-list --prefix-list-id "$ALLOWLIST_ID" \
+  --current-version $(aws ec2 describe-managed-prefix-lists --prefix-list-ids "$ALLOWLIST_ID" \
+      --query 'PrefixLists[0].Version' --output text) \
+  --remove-entries Cidr=192.0.2.10/32
+```
+
+Every security group that references `$ALLOWLIST_ID` picks up the change
+automatically — one edit, whole-fleet effect.
+
+---
+
+## 4. Security groups that reference the allowlist (never raw CIDRs)
+
+The rule that enforces the perimeter uses `--source-prefix-list-ids`, **not**
+`--cidr`. That is what keeps the known set in one place.
+
+**Workload SG** — admin SSH/RDP and app ports, all from the allowlist only:
+
+```bash
+WORKLOAD_SG=$(aws ec2 create-security-group --group-name perimeter-workload-sg \
+  --description "Private workloads" --vpc-id "$VPC_ID" --query 'GroupId' --output text)
+
+# SSH only from known networks
+aws ec2 authorize-security-group-ingress --group-id "$WORKLOAD_SG" \
+  --ip-permissions IpProtocol=tcp,FromPort=22,ToPort=22,PrefixListIds="[{PrefixListId=$ALLOWLIST_ID,Description=allowlist}]"
+# RDP only from known networks (Windows)
+aws ec2 authorize-security-group-ingress --group-id "$WORKLOAD_SG" \
+  --ip-permissions IpProtocol=tcp,FromPort=3389,ToPort=3389,PrefixListIds="[{PrefixListId=$ALLOWLIST_ID,Description=allowlist}]"
+# App HTTPS only from known networks
+aws ec2 authorize-security-group-ingress --group-id "$WORKLOAD_SG" \
+  --ip-permissions IpProtocol=tcp,FromPort=443,ToPort=443,PrefixListIds="[{PrefixListId=$ALLOWLIST_ID,Description=allowlist}]"
+```
+
+**Public ALB SG** (only if you built the ingress subnet) — 443 from the
+allowlist, then the ALB forwards to the workload SG internally:
+
+```bash
+ALB_SG=$(aws ec2 create-security-group --group-name perimeter-alb-sg \
+  --description "Public ALB, allowlist only" --vpc-id "$VPC_ID" --query 'GroupId' --output text)
+aws ec2 authorize-security-group-ingress --group-id "$ALB_SG" \
+  --ip-permissions IpProtocol=tcp,FromPort=443,ToPort=443,PrefixListIds="[{PrefixListId=$ALLOWLIST_ID,Description=allowlist}]"
+# Workloads accept traffic from the ALB SG only
+aws ec2 authorize-security-group-ingress --group-id "$WORKLOAD_SG" \
+  --protocol tcp --port 443 --source-group "$ALB_SG"
+```
+
+> **Rule of thumb:** no ingress rule anywhere should contain `0.0.0.0/0`. If a
+> rule needs a public source, it references the prefix list instead.
+
+Optionally add a **network ACL** on the subnets that denies everything except the
+allowlist at the subnet boundary too — a second, stateless layer under the SGs.
+
+---
+
+## 5. Private access to AWS services ("accessed locally to the VPC")
+
+Workloads reach AWS APIs **without leaving the VPC**.
+
+- **Gateway endpoints** (free): S3 and DynamoDB — added as routes.
+- **Interface endpoints** (PrivateLink): everything else — an ENI with a private
+  IP in the endpoint subnet, with private DNS so the normal service hostname
+  resolves privately.
+
+```bash
+ENDPOINT_SG=$(aws ec2 create-security-group --group-name perimeter-endpoint-sg \
+  --description "VPC interface endpoints" --vpc-id "$VPC_ID" --query 'GroupId' --output text)
+# Endpoints answer 443 from inside the VPC only
+aws ec2 authorize-security-group-ingress --group-id "$ENDPOINT_SG" \
+  --protocol tcp --port 443 --cidr 10.0.0.0/16
+
+for SVC in ssm ssmmessages ec2messages secretsmanager ecr.api ecr.dkr logs sts kms monitoring; do
+  aws ec2 create-vpc-endpoint \
+    --vpc-id "$VPC_ID" --vpc-endpoint-type Interface \
+    --service-name com.amazonaws.${AWS_DEFAULT_REGION}.${SVC} \
+    --subnet-ids "$ENDPOINT_SUBNET" --security-group-ids "$ENDPOINT_SG" \
+    --private-dns-enabled \
+    --tag-specifications "ResourceType=vpc-endpoint,Tags=[{Key=Name,Value=endpoint-${SVC}}]"
+done
+
+aws ec2 create-vpc-endpoint --vpc-id "$VPC_ID" --vpc-endpoint-type Gateway \
+  --service-name com.amazonaws.${AWS_DEFAULT_REGION}.s3 --route-table-ids "$PRIVATE_RT"
+aws ec2 create-vpc-endpoint --vpc-id "$VPC_ID" --vpc-endpoint-type Gateway \
+  --service-name com.amazonaws.${AWS_DEFAULT_REGION}.dynamodb --route-table-ids "$PRIVATE_RT"
+```
+
+**Endpoint policies (recommended):** attach a policy to each endpoint allowing
+only your account's resources, so even a leaked credential can't reach another
+account through your endpoint.
+
+### Private databases (RDS)
+
+```bash
+aws rds create-db-subnet-group --db-subnet-group-name perimeter-db \
+  --db-subnet-group-description "private db" --subnet-ids "$APP_SUBNET" "$ENDPOINT_SUBNET"
+
+aws rds create-db-instance \
+  --db-instance-identifier perimeter-db \
+  --engine postgres --db-instance-class db.t3.micro --allocated-storage 20 \
+  --master-username admin --manage-master-user-password \
+  --db-subnet-group-name perimeter-db \
+  --vpc-security-group-ids "$WORKLOAD_SG" \
+  --no-publicly-accessible
+```
+
+The DB endpoint resolves to a private IP, is reachable only from the workload SG,
+and its password is read from Secrets Manager over PrivateLink.
+
+---
+
+## 6. Private DNS
+
+Interface endpoints with `--private-dns-enabled` already override the public
+service hostnames inside the VPC. For your own internal names, use a Route 53
+**private hosted zone** bound to the VPC:
+
+```bash
+aws route53 create-hosted-zone --name internal.perimeter. \
+  --vpc VPCRegion=${AWS_DEFAULT_REGION},VPCId=$VPC_ID \
+  --hosted-zone-config PrivateZone=true \
+  --caller-reference "$(date +%s)"
+```
+
+Keep the VPC DHCP option set on `AmazonProvidedDNS` so the `.2` resolver answers
+the private zone and the endpoint hostnames.
+
+---
+
+## 7. Deny public exposure by policy (defense in depth)
+
+So a future change can't quietly bypass the allowlist:
+
+- **SCP / IAM guardrails:** deny `ec2:AuthorizeSecurityGroupIngress` when the
+  source is `0.0.0.0/0` on ports 22/3389 (force prefix-list sources); deny
+  `ec2:RunInstances` with a public IP; deny `rds:CreateDBInstance` with
+  `PubliclyAccessible=true`; deny creating internet gateways outside the ingress
+  account/VPC.
+- **AWS Config rules:** `vpc-sg-open-only-to-authorized-ports`, `restricted-ssh`,
+  `restricted-common-ports`, `rds-instance-public-access-check`,
+  `ec2-instance-no-public-ip`, `s3-bucket-public-read-prohibited`.
+- **Empty the default SG** so nothing lands on an open group:
+
+```bash
+DEFAULT_SG=$(aws ec2 describe-security-groups --filters Name=vpc-id,Values=$VPC_ID \
+  Name=group-name,Values=default --query 'SecurityGroups[0].GroupId' --output text)
+aws ec2 revoke-security-group-ingress --group-id "$DEFAULT_SG" \
+  --protocol -1 --source-group "$DEFAULT_SG" 2>/dev/null || true
+```
+
+---
+
+## 8. Verify the perimeter
+
+```bash
+# 1. From an ALLOWLISTED source, management/app ports connect:
+nc -vz <workload-ip-or-alb-dns> 443        # expect success
+
+# 2. From a NON-allowlisted source (e.g. a cloud shell on a random IP), the same
+#    port is refused / times out:
+nc -vz <workload-ip-or-alb-dns> 22         # expect fail
+
+# 3. From INSIDE the VPC, service calls resolve PRIVATELY and the open internet is not:
+nslookup secretsmanager.us-east-1.amazonaws.com   # -> 10.0.2.x
+aws sts get-caller-identity                        # succeeds over PrivateLink
+curl -m 5 https://example.com                      # expect timeout (no egress)
+
+# 4. The DB is private only:
+dig +short <db>.rds.amazonaws.com                  # -> 10.0.x.x inside VPC only
+```
+
+A correct build: known sources reach what they should; every other source is
+refused; service APIs work from inside and resolve privately; the open internet
+is unreachable.
+
+---
+
+## 9. Teardown
+
+Delete in reverse dependency order: RDS → VPC endpoints → instances → NAT/IGW →
+route tables → subnets → security groups → prefix list → VPC. Interface endpoints
+bill hourly, so remove them first if pausing.
+
+---
+
+## Doing it by hand (web console)
+
+Everything in §1–§7 can be built in the **AWS Management Console** with no CLI.
+First, **sign in** and set the **Region** (top-right selector) to your target
+region — VPC resources are regional, so pick it before you start.
+
+### A. VPC and subnets
+1. Open the **VPC** console → **Your VPCs** → **Create VPC**. Choose **VPC only**.
+   Name tag `perimeter-vpc`, IPv4 CIDR `10.0.0.0/16`, no IPv6, Tenancy *Default*
+   → **Create VPC**.
+2. Select the VPC → **Actions ▸ Edit VPC settings** → tick **Enable DNS
+   hostnames** (DNS resolution is already on) → **Save**. *(Required for
+   interface endpoints and private DNS.)*
+3. **Subnets ▸ Create subnet** → VPC `perimeter-vpc`, then add:
+   `perimeter-app` (AZ *a*, `10.0.1.0/24`), `perimeter-endpoints`
+   (AZ *a*, `10.0.2.0/24`), and — only if you need public ingress —
+   `perimeter-ingress` (AZ *a*, `10.0.0.0/24`). **Create subnet**.
+   Leave **auto-assign public IPv4 off** on the app and endpoint subnets
+   (Subnet ▸ Actions ▸ Edit subnet settings).
+
+### B. Routing
+4. **Route tables ▸ Create route table** → name `perimeter-private-rt`, VPC
+   `perimeter-vpc`. Open it ▸ **Subnet associations ▸ Edit** → tick the app and
+   endpoint subnets ▸ **Save**. It keeps only the local route — no internet path.
+5. *(Public ingress subnet only)* **Internet gateways ▸ Create** → attach to the
+   VPC. Create `perimeter-ingress-rt`, add route `0.0.0.0/0 → igw-…`, associate
+   the ingress subnet.
+
+### C. The allowlist (managed prefix list)
+6. VPC console → **Managed prefix lists ▸ Create prefix list** → name
+   `perimeter-allowlist`, Max entries `50`, Family `IPv4`. **Add new entry** per
+   row: `203.0.113.0/24` (HQ), `198.51.100.7/32` (VPN), `192.0.2.10/32` (admin)
+   → **Create**. *This one object is the perimeter — edit it to change access.*
+
+### D. Security groups that reference the allowlist
+7. **EC2** console → **Security Groups ▸ Create security group** → name
+   `perimeter-workload-sg`, VPC `perimeter-vpc`. **Inbound rules ▸ Add rule** for
+   SSH (22), RDP (3389), HTTPS (443): set **Source = Custom**, then in the search
+   box pick the **prefix list `pl-… (perimeter-allowlist)`** (prefix lists appear
+   in the source list). **Never choose Anywhere / 0.0.0.0/0.** Create.
+8. Create `perimeter-endpoint-sg` with one inbound rule: HTTPS 443, Source =
+   Custom `10.0.0.0/16`.
+9. *(Public ALB only)* create `perimeter-alb-sg` with 443 Source = prefix list,
+   then add a 443 rule to `perimeter-workload-sg` with Source = `perimeter-alb-sg`.
+
+### E. Private service endpoints
+10. VPC console → **Endpoints ▸ Create endpoint** → **AWS services**. Search
+    `com.amazonaws.<region>.ssm`. VPC `perimeter-vpc`; Subnets = the AZ with
+    `perimeter-endpoints`; Security group `perimeter-endpoint-sg`; **Enable DNS
+    name = ticked** (this is the private-DNS override) → **Create**. Repeat for
+    `ssmmessages, ec2messages, secretsmanager, ecr.api, ecr.dkr, logs, sts, kms,
+    monitoring`.
+11. For **S3** / **DynamoDB**: Create endpoint → select the service → it shows
+    **Gateway** → under **Route tables** tick `perimeter-private-rt` → Create.
+
+### F. Private database (RDS)
+12. **RDS** console → **Subnet groups ▸ Create** → `perimeter-db`, VPC
+    `perimeter-vpc`, add the app + endpoint subnets.
+13. **Databases ▸ Create database** → *Standard create* → engine (e.g. PostgreSQL)
+    → **Connectivity**: VPC `perimeter-vpc`, DB subnet group `perimeter-db`,
+    **Public access = No**, VPC security group = `perimeter-workload-sg` (remove
+    default), **Credentials = Managed in AWS Secrets Manager** → **Create**.
+
+### G. Private DNS
+14. **Route 53** console → **Hosted zones ▸ Create hosted zone** → Domain
+    `internal.perimeter`, **Type = Private hosted zone**, Region + VPC
+    `perimeter-vpc` → **Create**. Add A records as needed.
+
+### H. Guardrails
+15. **EC2 ▸ Security Groups** → open the VPC's **default** SG → remove all inbound
+    and outbound rules.
+16. **AWS Config** → enable `restricted-ssh`,
+    `vpc-sg-open-only-to-authorized-ports`, `rds-instance-public-access-check`,
+    `ec2-instance-no-public-ip`.
+17. **Organizations** (management account) → **Policies** → create an SCP denying
+    public exposure (the controls listed in §7).
+
+### I. Verify in the console
+18. **EC2 ▸ Instances ▸ (workload) ▸ Networking** → **no public IPv4**.
+19. **EC2 ▸ Security Groups ▸ perimeter-workload-sg ▸ Inbound** → every source is
+    the prefix list, none is `0.0.0.0/0`.
+20. **VPC ▸ Endpoints** → each shows **Status = Available** with a **DNS names**
+    entry.
+21. **RDS ▸ (db) ▸ Connectivity & security** → **Publicly accessible = No**,
+    endpoint is a private address.
+
+---
+
+## Checklist
+
+- [ ] VPC has DNS support **and** hostnames enabled.
+- [ ] One **managed prefix list** holds the entire known allowlist.
+- [ ] Every ingress rule references the prefix list — **zero** `0.0.0.0/0` rules.
+- [ ] App/endpoint subnets have no public IPs and no internet route (NAT/IGW only on ingress subnet, or none in the VPN-only variant).
+- [ ] Interface endpoints created with private DNS for every service in use; S3/DynamoDB gateway endpoints on the private route table.
+- [ ] RDS `--no-publicly-accessible`, in private subnets.
+- [ ] Default SG emptied; SCP/Config rules forbid public exposure.
+- [ ] Verification §8 passes from both an allowlisted and a non-allowlisted source.
+
+---
+
+## Trademarks
+
+"AWS" and the AWS "smile" logo are trademarks of Amazon.com, Inc. or its
+affiliates. The badge in this document is a simplified, stylized representation
+used only to identify the platform this guide targets — it is **not** an official
+Amazon asset. For official brand assets and the conditions for their use, see the
+AWS Trademark / Brand Guidelines.
