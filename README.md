@@ -43,6 +43,9 @@ each cloud. Deep-link a guide with `#aws`, `#azure`, `#gcp` (baseline) or
 address too: use the `#` that appears beside a heading, for example
 `#aws/edge/teardown`.
 
+**Search** (the button in the header, or press `/`) looks through all six
+guides at once and takes you to the matching section.
+
 **Your values**, above the guide, takes your real ranges, regions, project and
 hostname once and rewrites every command with them, marking each place it
 changed. They are stored in your browser only and never leave it. Each guide's

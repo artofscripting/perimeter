@@ -625,6 +625,178 @@
     }
   }
 
+  /* ---- search ----
+     All six guides are small, so the index is built in the browser the first
+     time search opens: each guide is rendered off-screen and cut into one
+     entry per h2/h3 section. Every word of the query must appear in a section
+     for it to match; matches in a heading rank highest. */
+  var searchIndex = null, searchBuilding = null, flashNext = null;
+
+  function sectionsOf(p, v, html) {
+    // parsed in a document with no browsing context, so its images never load
+    var box = new DOMParser().parseFromString(html, "text/html").body;
+    addHeadingIds(box);
+    var h1 = box.querySelector("h1"), h2 = "", out = [];
+    var entry = { p: p, v: v, id: "", title: h1 ? h1.textContent.trim() : PROVIDERS[p].label, parent: "", text: "" };
+    Array.prototype.forEach.call(box.children, function (el) {
+      if (el.tagName === "H2" || el.tagName === "H3") {
+        out.push(entry);
+        if (el.tagName === "H2") h2 = el.textContent.trim();
+        entry = { p: p, v: v, id: el.id, title: el.textContent.trim(), parent: el.tagName === "H3" ? h2 : "", text: "" };
+      } else if (el.tagName !== "H1" && el.tagName !== "DETAILS" && el.tagName !== "HR") {
+        entry.text += " " + el.textContent;
+      }
+    });
+    out.push(entry);
+    return out.filter(function (e) { return e.title !== "Trademarks"; }).map(function (e) {
+      e.text = e.text.replace(/\s+/g, " ").trim();
+      e.titleLc = e.title.toLowerCase();
+      e.parentLc = e.parent.toLowerCase();
+      e.hay = e.titleLc + " " + e.text.toLowerCase();
+      return e;
+    });
+  }
+
+  function buildSearchIndex() {
+    if (searchBuilding) return searchBuilding;
+    var jobs = [];
+    Object.keys(PROVIDERS).forEach(function (p) {
+      Object.keys(VARIANTS).forEach(function (v) {
+        var key = p + ":" + v;
+        var html = cache[key] ? Promise.resolve(cache[key])
+          : fetch(PROVIDERS[p].base + "/" + VARIANTS[v].file, { cache: "no-cache" })
+              .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.text(); })
+              .then(function (md) { return (cache[key] = marked.parse(md)); });   // also warms the guide cache
+        jobs.push(html.then(function (h) { return sectionsOf(p, v, h); }));
+      });
+    });
+    searchBuilding = Promise.all(jobs).then(function (lists) {
+      searchIndex = Array.prototype.concat.apply([], lists);
+      return searchIndex;
+    });
+    searchBuilding.catch(function () { searchBuilding = null; });   // let the next open try again
+    return searchBuilding;
+  }
+
+  function searchFor(query) {
+    var terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+    if (query.trim().length < 2 || !searchIndex) return { terms: terms, hits: [] };
+    var phrase = terms.join(" "), hits = [];
+    searchIndex.forEach(function (e) {
+      var score = 0;
+      for (var i = 0; i < terms.length; i++) {
+        var t = terms[i];
+        if (e.hay.indexOf(t) < 0) return;                       // every word must appear
+        if (e.titleLc.indexOf(t) >= 0) score += 12;
+        else if (e.parentLc.indexOf(t) >= 0) score += 2;
+        score += Math.min(5, e.hay.split(t).length - 1);
+      }
+      if (terms.length > 1 && e.hay.indexOf(phrase) >= 0) score += 8;
+      if (e.p === current.p && e.v === current.v) score += 1;   // a nudge towards the guide being read
+      hits.push({ e: e, score: score });
+    });
+    hits.sort(function (a, b) { return b.score - a.score; });
+    return { terms: terms, hits: hits.slice(0, 30) };
+  }
+
+  /* a line of text with the query's words wrapped in <mark> */
+  function fillMarked(el, text, terms) {
+    var live = terms.filter(Boolean).map(function (t) { return t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); });
+    if (!live.length) { el.textContent = text; return; }
+    text.split(new RegExp("(" + live.join("|") + ")", "ig")).forEach(function (part, i) {
+      if (!part) return;
+      if (i % 2) { var m = document.createElement("mark"); m.textContent = part; el.appendChild(m); }
+      else el.appendChild(document.createTextNode(part));
+    });
+  }
+  function snippetOf(e, terms) {
+    var lc = e.text.toLowerCase(), at = -1;
+    terms.forEach(function (t) { var i = lc.indexOf(t); if (i >= 0 && (at < 0 || i < at)) at = i; });
+    if (at < 0) return e.text.slice(0, 150) + (e.text.length > 150 ? "\u2026" : "");
+    var from = Math.max(0, at - 60), to = Math.min(e.text.length, at + 100);
+    return (from > 0 ? "\u2026" : "") + e.text.slice(from, to) + (to < e.text.length ? "\u2026" : "");
+  }
+
+  function initSearch() {
+    var dialog = document.getElementById("search-dialog"), input = document.getElementById("search-input");
+    var list = document.getElementById("search-results"), hint = document.getElementById("search-hint");
+    var opener = document.getElementById("search-open"), active = -1;
+    if (!dialog || !dialog.showModal) { opener.hidden = true; return; }
+
+    function setActive(i) {
+      var items = list.children;
+      if (!items.length) { active = -1; input.removeAttribute("aria-activedescendant"); return; }
+      active = (i + items.length) % items.length;
+      Array.prototype.forEach.call(items, function (li, n) { li.classList.toggle("active", n === active); li.setAttribute("aria-selected", String(n === active)); });
+      input.setAttribute("aria-activedescendant", items[active].id);
+      items[active].scrollIntoView({ block: "nearest" });
+    }
+    function show() {
+      var q = input.value;
+      list.innerHTML = "";
+      if (!searchIndex) { hint.textContent = "Loading the guides\u2026"; return; }
+      if (q.trim().length < 2) { hint.textContent = "Type two or more letters. Every word has to appear in a section for it to match."; setActive(-1); return; }
+      var res = searchFor(q);
+      hint.textContent = res.hits.length ? (res.hits.length === 30 ? "Top 30 sections" : res.hits.length + (res.hits.length === 1 ? " section" : " sections"))
+                                         : "Nothing matches \u201C" + q.trim() + "\u201D.";
+      res.hits.forEach(function (h, i) {
+        var e = h.e, li = document.createElement("li"), a = document.createElement("a");
+        var where = document.createElement("span"), title = document.createElement("span"), snip = document.createElement("span");
+        li.id = "search-hit-" + i; li.setAttribute("role", "option");
+        a.href = hashFor(e.p, e.v, e.id);
+        where.className = "where"; title.className = "title"; snip.className = "snip";
+        where.textContent = PROVIDERS[e.p].label + " \u00B7 " + VARIANTS[e.v].label + (e.parent ? " \u00B7 " + e.parent : "");
+        where.style.setProperty("--dot", ACCENTS[e.p]);
+        fillMarked(title, e.title, res.terms);
+        fillMarked(snip, snippetOf(e, res.terms), res.terms);
+        a.appendChild(where); a.appendChild(title); a.appendChild(snip);
+        a.addEventListener("click", function (ev) {
+          if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;   // let "open in new tab" work
+          ev.preventDefault();
+          var target = a.getAttribute("href");
+          flashNext = e.id || null;
+          dialog.close();
+          if (location.hash === target) onHashChange(); else location.hash = target;
+        });
+        li.appendChild(a);
+        list.appendChild(li);
+      });
+      setActive(res.hits.length ? 0 : -1);
+    }
+    function openSearch() {
+      if (dialog.open) return;
+      dialog.showModal();
+      input.select();
+      show();
+      buildSearchIndex().then(show, function () {
+        hint.textContent = "Could not load the guides to search them. Search needs the page to be served over HTTP.";
+      });
+    }
+
+    opener.addEventListener("click", openSearch);
+    document.getElementById("search-close").addEventListener("click", function () { dialog.close(); });
+    dialog.addEventListener("click", function (e) { if (e.target === dialog) dialog.close(); });
+    input.addEventListener("input", show);
+    input.addEventListener("keydown", function (e) {
+      if (e.key === "ArrowDown") { e.preventDefault(); setActive(active + 1); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); setActive(active - 1); }
+      else if (e.key === "Enter") {
+        e.preventDefault();
+        var hit = list.children[active < 0 ? 0 : active];
+        if (hit) hit.querySelector("a").click();
+      }
+      // a search field's own Escape only clears the text; one press should close
+      else if (e.key === "Escape") { e.preventDefault(); dialog.close(); }
+    });
+    // "/" anywhere outside a text field, or Ctrl/Cmd+K, opens search
+    document.addEventListener("keydown", function (e) {
+      var t = e.target, typing = t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable);
+      var slash = e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey && !typing;
+      var k = (e.key === "k" || e.key === "K") && (e.ctrlKey || e.metaKey) && !e.altKey;
+      if ((slash || k) && !document.querySelector("dialog[open]")) { e.preventDefault(); openSearch(); }
+    });
+  }
+
   /* ---- sections ---- */
   /* Scroll to a section of the guide on screen. Images above it shift it as
      they load, so wait for those (briefly) before moving. */
@@ -635,6 +807,11 @@
       t.scrollIntoView({ behavior: motion(smooth), block: "start" });
       t.setAttribute("tabindex", "-1");
       t.focus({ preventScroll: true });        // keyboard and screen-reader users land here too
+      if (flashNext === slug) {                 // arriving from search: show where the result is
+        flashNext = null;
+        t.classList.add("flash");
+        setTimeout(function () { t.classList.remove("flash"); }, 2200);
+      }
     };
     var pending = Array.prototype.filter.call(docEl.querySelectorAll("img"), function (img) {
       return !img.complete && (img.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING);
@@ -730,6 +907,7 @@
     configureMarked();
     registerHcl();
     initValues();
+    initSearch();
     tabs.forEach(function (t) {
       t.addEventListener("click", function () { go(t.dataset.p, current.v); });
     });
