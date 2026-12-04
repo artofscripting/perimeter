@@ -4,6 +4,7 @@
   "scripts": {
     "diagrams": "node scripts",
     "pages": "node scripts/pages.js",
+    "single": "node scripts/single.js",
     "test": "node --test"
   },
   "devDependencies": {
