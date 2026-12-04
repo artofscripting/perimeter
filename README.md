@@ -76,7 +76,10 @@ rename it, and name up to 12 private workloads; under **Diagrams: managed
 services** you can replace the managed services card's entries with your own
 (up to 12 each; the diagrams list four rows,
 then a count). These only change the diagrams, which the site redraws in the
-browser with `scripts/diagram-browser.js`. All values are stored in your browser only and never leave it. Each guide's
+browser with `scripts/diagram-browser.js`. **Network range**, one per cloud,
+moves that cloud's baseline off the shared `10.0.0.0/16` to another private
+/16: every address in its commands, Terraform examples and diagrams follows,
+which is what you need before connecting two clouds. All values are stored in your browser only and never leave it. Each guide's
 checklist is tickable too, with its progress saved the same way. **Print / PDF**
 lays the current guide out as a clean document, and the header has a light/dark
 switch. **Download PNG** beneath each architecture diagram saves the currently

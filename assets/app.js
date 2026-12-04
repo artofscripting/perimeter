@@ -389,6 +389,16 @@
         var mine = diagramValue(el.getAttribute("data-field"));
         if (mine) { el.textContent = mine; changed = true; }
       });
+      // the reader's network range, wherever a label shows an address
+      var where = /^(?:\.\/)?(aws|azure|gcp|peering)\/([a-z-]+?)(?:-dark)?\.svg$/.exec(url);
+      var nets = where ? netSwaps(where[1], where[2]) : [];
+      if (nets.length) {
+        var walker = doc.createTreeWalker(doc.documentElement, NodeFilter.SHOW_TEXT), node;
+        while ((node = walker.nextNode())) {
+          var swapped = swapNets(node.nodeValue, nets, function (f, v) { return v; });
+          if (swapped !== node.nodeValue) { node.nodeValue = swapped; changed = true; }
+        }
+      }
       if (!changed) { if (img.getAttribute("src") !== url) img.src = url; return; }
       var headingContext = null;
       doc.querySelectorAll("text[data-max]").forEach(function (label) {
@@ -610,6 +620,21 @@
       return { error: "Remove control characters." };
     return { value: value };
   }
+  /* A cloud's network range. The guides build every baseline at 10.0.0.0/16;
+     two networks can only be connected when their ranges differ, so the reader
+     may move one. Only the first two octets change, which keeps every subnet
+     in the guides at the same place inside the new range. */
+  function checkNet(raw) {
+    var m = /^(\d{1,3})\.(\d{1,3})(?:\.0\.0)?(?:\/16)?$/.exec(raw);
+    if (!m) return { error: "Use a /16 such as 10.20.0.0/16." };
+    var a = Number(m[1]), b = Number(m[2]);
+    var isPrivate = a === 10 ? b <= 255 : a === 172 ? b >= 16 && b <= 31 : a === 192 && b === 168;
+    if (!isPrivate) return { error: "Use a private range: 10.x.0.0/16, 172.16.0.0/16 to 172.31.0.0/16, or 192.168.0.0/16." };
+    if (a === 10 && (b === 1 || b === 10))
+      return { error: "The guides use 10.1.0.0/16 for the edge network and 10.10.0.0/16 for Google managed services. Pick another." };
+    var value = a + "." + b + ".0.0/16";
+    return { value: value, note: value !== raw ? "Will be written as " + value + "." : "" };
+  }
   function checkPattern(re, message) {
     return function (raw) { return re.test(raw) ? { value: raw } : { error: message }; };
   }
@@ -633,15 +658,18 @@
     { key: "awsRegion", group: "AWS", label: "Region", example: "us-east-1", exact: true,
       check: checkPattern(/^[a-z]{2}(-[a-z]+)+-\d$/, "Use a region code such as eu-west-1."),
       rules: [/(AWS_DEFAULT_REGION=)us-east-1(?![\w-])/g, /(secretsmanager\.)us-east-1(?=\.amazonaws\.com)/g, /(\bregion\s*=\s*")us-east-1(?=")/g] },
+    { key: "awsNet", group: "AWS", label: "Network range (a /16)", example: "10.0.0.0/16", net: "aws", check: checkNet },
     { key: "azLocation", group: "Azure", label: "Location", example: "eastus", exact: true,
       check: checkPattern(/^[a-z][a-z0-9]{3,29}$/, "Use a location name such as westeurope."),
       rules: [/(\bLOCATION=)eastus(?![\w-])/g, /(\blocation\s*=\s*")eastus(?=")/g] },
+    { key: "azNet", group: "Azure", label: "Network range (a /16)", example: "10.0.0.0/16", net: "azure", check: checkNet },
     { key: "gcpProject", group: "Google Cloud", label: "Project ID", example: "perimeter-prod", exact: true,
       check: checkPattern(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/, "Use a project ID: 6 to 30 lowercase letters, digits or hyphens."),
       rules: [/(\bPROJECT=)perimeter-prod(?![\w-])/g, /(\bproject_id\s*=\s*")perimeter-prod(?=")/g] },
     { key: "gcpRegion", group: "Google Cloud", label: "Region", example: "us-central1", exact: true,
       check: checkPattern(/^[a-z]+-[a-z]+\d+$/, "Use a region name such as europe-west4."),
-      rules: [/(\bREGION=)us-central1(?![\w-])/g, /(\bregion\s*=\s*")us-central1(?=")/g] }
+      rules: [/(\bREGION=)us-central1(?![\w-])/g, /(\bregion\s*=\s*")us-central1(?=")/g] },
+    { key: "gcpNet", group: "Google Cloud", label: "Network range (a /16)", example: "10.0.0.0/16", net: "gcp", check: checkNet }
   ];
 
   /* Sign-in. The edge guides' OIDC examples use Okta; a known IdP's issuer and
@@ -795,6 +823,29 @@
     return text;
   }
 
+  /* A cloud's network range. In that cloud's own guides every 10.0.x.x address
+     moves into the reader's range. netSwaps lists what to replace in the guide
+     (p, v); swapNets does it in one pass, so an address that was just written
+     is never read again as another cloud's example. */
+  function netSwaps(p, v) {
+    var out = [];
+    FIELDS.forEach(function (f) {
+      if (!f.net || !values[f.key]) return;
+      var from = p === f.net ? "10.0." : null;
+      if (from) out.push({ from: from, to: values[f.key].replace(/0\.0\/16$/, ""), f: f });
+    });
+    return out;
+  }
+  function swapNets(text, swaps, wrap) {
+    if (!swaps.length) return text;
+    var re = new RegExp(NOT_IN + "(" + swaps.map(function (s) { return reEscape(s.from); }).join("|") +
+      ")(\\d{1,3}\\.\\d{1,3}(?:\\/\\d{1,2})?)(?![\\d.])", "g");
+    return text.replace(re, function (m, pre, from, rest) {
+      var s = swaps.filter(function (x) { return x.from === from; })[0];
+      return pre + wrap(s.f, s.to + rest);
+    });
+  }
+
   /* The reader's IdP in place of the guides' Okta: its URLs, its short name in
      provider names and callback paths, and its label in "# Sign-in IdP:" comments. */
   var IDP_MARK = function () { return String.fromCharCode(MARK_BASE + FIELDS.length + 1); };
@@ -815,6 +866,8 @@
     var active = FIELDS.filter(function (f) { return values[f.key] || (f.list && values[f.names]); });
     var signIn = idpById(values.idp);
     if (!active.length && !signIn) return;
+    var nets = netSwaps(current.p, current.v);
+    var markNet = function (f, v) { return String.fromCharCode(MARK_BASE + FIELDS.indexOf(f)) + v + MARK_END; };
     root.querySelectorAll("code").forEach(function (code) {
       if (code.closest("details:not(.src)")) return;
       var inline = !code.closest("pre");
@@ -825,6 +878,7 @@
         active.forEach(function (f) {
           var open = String.fromCharCode(MARK_BASE + FIELDS.indexOf(f));
           if (f.list) { text = applyNetworks(text, open); return; }
+          if (f.net) return;                       // handled together, below
           var put = open + values[f.key] + MARK_END;
           if (f.exact && inline && text === f.example) { text = put; return; }
           f.rules.forEach(function (re) {
@@ -833,6 +887,7 @@
           });
         });
         if (signIn) text = applyIdp(text, signIn);
+        text = swapNets(text, nets, markNet);
         if (text !== before) t.nodeValue = text;
       });
     });
@@ -856,6 +911,7 @@
           span.title = at === FIELDS.length + 1 ? "From your identity provider. The guide's example is Okta"
             : !f ? "Your name for this network. The guide's examples are " + NETS.labels.join(", ")
             : f.list ? "One of your known networks. The guide's examples are " + f.examples.join(", ")
+            : f.net ? "In your network range. The guide's example range is " + f.example
             : "Your value. The guide's example is " + f.example;
           span.textContent = m[2];
           frag.appendChild(span);

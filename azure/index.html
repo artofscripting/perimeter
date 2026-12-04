@@ -127,6 +127,18 @@ az group create -n $RG -l $LOCATION
 </code></pre>
 <hr>
 <h2 id="1-create-the-vnet-and-subnets">1. Create the VNet and subnets</h2>
+<blockquote>
+<p><strong>Will this network ever connect to another cloud?</strong> Two networks with the
+same range cannot be connected, and every baseline in this repository is
+written with the same one. Decide before you build, because a deployed
+network cannot simply be renumbered: on the site, enter a different
+<strong>Network range</strong> under <strong>Your values</strong> and every command, Terraform example
+and diagram in this guide moves to it. With Terraform, set <code>vnet_cidr</code>, <code>app_subnet_cidr</code> and
+<code>pe_subnet_cidr</code>. The
+<a href="../peering/aws-azure.html">peering guides</a> are written for AWS at 10.0.0.0/16,
+Azure at 10.20.0.0/16 and Google Cloud at 10.40.0.0/16; avoid
+<code>10.1.0.0/16</code>, which the public-edge guides use.</p>
+</blockquote>
 <pre><code class="language-bash">az network vnet create -g $RG -n vnet-perimeter \
   --address-prefixes 10.0.0.0/16 \
   --subnet-name snet-app --subnet-prefixes 10.0.1.0/24

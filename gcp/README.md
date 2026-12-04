@@ -96,6 +96,18 @@ gcloud config set project $PROJECT
 
 ## 1. Create the VPC and subnet (with Private Google Access)
 
+> **Will this network ever connect to another cloud?** Two networks with the
+> same range cannot be connected, and every baseline in this repository is
+> written with the same one. Decide before you build, because a deployed
+> network cannot simply be renumbered: on the site, enter a different
+> **Network range** under **Your values** and every command, Terraform example
+> and diagram in this guide moves to it. With Terraform, set `internal_range`, `subnet_cidr` and
+> `psc_address`. The
+> [peering guides](../peering/aws-gcp.md) are written for AWS at 10.0.0.0/16,
+> Azure at 10.20.0.0/16 and Google Cloud at 10.40.0.0/16; avoid
+> `10.1.0.0/16`, which the public-edge guides use, and
+> `10.10.0.0/16`, which this guide reserves for managed services.
+
 Use a **custom-mode** VPC so no default-open subnets or rules are created.
 
 ```bash
