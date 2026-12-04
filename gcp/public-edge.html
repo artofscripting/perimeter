@@ -450,14 +450,19 @@ with <code>net-perimeter</code> → <strong>Delete</strong> the policy.</li>
 <td>$7 with the two rules in §3</td>
 </tr>
 <tr>
-<td>Cloud Run and Cloud CDN</td>
-<td>By usage. Cloud Run scales to zero</td>
+<td>Cloud Run, request-based billing</td>
+<td>$0.000024 per vCPU-second + $0.0000025 per GiB-second + $0.40 per million requests. Each month the first 180,000 vCPU-seconds, 360,000 GiB-seconds and 2 million requests are free</td>
+<td>$0 while idle</td>
+</tr>
+<tr>
+<td>Cloud CDN</td>
+<td>$0.08/GiB served from cache (North America, first 10 TiB) + $0.01/GiB cache fill + $0.0075 per 10,000 lookups</td>
 <td>By usage</td>
 </tr>
 <tr>
 <td>Cloud NGFW Standard, for the FQDN rule in §4</td>
-<td>By the amount of traffic it evaluates</td>
-<td>By usage</td>
+<td>$0.0193 per GiB of traffic it evaluates. Essentials rules are free</td>
+<td>$1.93 per 100 GiB</td>
 </tr>
 <tr>
 <td>Cloud IDS endpoint (optional)</td>
@@ -465,8 +470,13 @@ with <code>net-perimeter</code> → <strong>Delete</strong> the policy.</li>
 <td>$1,095</td>
 </tr>
 <tr>
-<td>LB/Cloud Armor, Cloud Run and NAT logs</td>
-<td>Chargeable log ingestion/storage; sampling and duplicate copies affect volume</td>
+<td>LB/Cloud Armor and Cloud Run logs</td>
+<td>$0.50/GiB after the first 50 GiB per project each month; sampling and duplicate copies affect volume</td>
+<td>By usage</td>
+</tr>
+<tr>
+<td>NAT and firewall logs</td>
+<td>$0.25/GiB, with no free allotment</td>
 <td>By usage</td>
 </tr>
 </tbody></table>

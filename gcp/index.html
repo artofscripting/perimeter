@@ -923,18 +923,23 @@ resources. They do not prove live delivery or the deployed IAM policy.</p>
 <td>$0</td>
 </tr>
 <tr>
-<td>Cloud SQL</td>
-<td>Per vCPU, per GB of memory and per GB of storage</td>
-<td>See the calculator</td>
+<td>Cloud SQL for PostgreSQL, Enterprise edition, one zone</td>
+<td>$0.0413 per vCPU-hour + $0.007 per GiB-hour of memory + $0.17 per GiB-month of SSD. High availability doubles all three</td>
+<td>$51.01 for 1 vCPU, 3.75 GiB and 10 GiB of SSD</td>
 </tr>
 <tr>
 <td>Cloud NAT, only if you add internet egress</td>
-<td>$0.045/GiB plus an hourly charge per VM that uses it</td>
+<td>$0.0014/hour per VM that uses it (a flat $0.044/hour above 32 VMs) + $0.005/hour per external IP + $0.045/GiB</td>
+<td>$4.67 with one VM, before traffic</td>
+</tr>
+<tr>
+<td>Cloud Logging, Data Access logs</td>
+<td>$0.50/GiB after the first 50 GiB per project each month, 30 days of storage included; $0.01/GiB-month to keep them longer</td>
 <td>By usage</td>
 </tr>
 <tr>
-<td>Cloud Logging, Data Access and network logs</td>
-<td>Chargeable log ingestion/storage/query features; retention and duplicate copies affect cost</td>
+<td>Network logs: VPC flow, firewall and NAT</td>
+<td>$0.25/GiB stored, with no free allotment. Flow logs also cost $0.25/GiB to generate (first 10 TiB a month). Duplicate copies are charged again</td>
 <td>By usage</td>
 </tr>
 <tr>
@@ -945,7 +950,8 @@ resources. They do not prove live delivery or the deployed IAM policy.</p>
 </tbody></table>
 <p>The fixed cost of this baseline is under $10 a month: the endpoint and the
 DNS zones, <strong>before logging usage</strong>. The Ubuntu VM adds about $14 (set
-<code>create_ubuntu = false</code> to leave it out); a VPN and the database add more.</p>
+<code>create_ubuntu = false</code> to leave it out). An HA VPN adds $73, and the small
+Cloud SQL instance in the table about $51, or $102 with high availability.</p>
 <blockquote>
 <p>List prices in US dollars for us-central1 (Iowa), checked in December 2026 and
 shown at 730 hours a month. Data transfer, storage and compute come on top.

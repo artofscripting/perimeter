@@ -919,14 +919,16 @@ resources. They do not prove live delivery or the deployed IAM policy.
 | Cloud DNS private zone, each                                 | $0.20/month + $0.40 per million queries                | $0.20           |
 | HA VPN                                                       | $0.05 per tunnel-hour, two tunnels                     | $73             |
 | VPC Service Controls                                         | No separate charge                                     | $0              |
-| Cloud SQL                                                    | Per vCPU, per GB of memory and per GB of storage       | See the calculator |
-| Cloud NAT, only if you add internet egress                   | $0.045/GiB plus an hourly charge per VM that uses it   | By usage        |
-| Cloud Logging, Data Access and network logs                  | Chargeable log ingestion/storage/query features; retention and duplicate copies affect cost | By usage |
+| Cloud SQL for PostgreSQL, Enterprise edition, one zone       | $0.0413 per vCPU-hour + $0.007 per GiB-hour of memory + $0.17 per GiB-month of SSD. High availability doubles all three | $51.01 for 1 vCPU, 3.75 GiB and 10 GiB of SSD |
+| Cloud NAT, only if you add internet egress                   | $0.0014/hour per VM that uses it (a flat $0.044/hour above 32 VMs) + $0.005/hour per external IP + $0.045/GiB | $4.67 with one VM, before traffic |
+| Cloud Logging, Data Access logs                              | $0.50/GiB after the first 50 GiB per project each month, 30 days of storage included; $0.01/GiB-month to keep them longer | By usage |
+| Network logs: VPC flow, firewall and NAT                     | $0.25/GiB stored, with no free allotment. Flow logs also cost $0.25/GiB to generate (first 10 TiB a month). Duplicate copies are charged again | By usage |
 | Secure Ubuntu VM (§6b), `e2-small` + 20 GB pd-balanced       | About $0.0168/hour + $0.10 per GB-month                | $14.23          |
 
 The fixed cost of this baseline is under $10 a month: the endpoint and the
 DNS zones, **before logging usage**. The Ubuntu VM adds about $14 (set
-`create_ubuntu = false` to leave it out); a VPN and the database add more.
+`create_ubuntu = false` to leave it out). An HA VPN adds $73, and the small
+Cloud SQL instance in the table about $51, or $102 with high availability.
 
 > List prices in US dollars for us-central1 (Iowa), checked in December 2026 and
 > shown at 730 hours a month. Data transfer, storage and compute come on top.

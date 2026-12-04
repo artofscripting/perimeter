@@ -469,10 +469,12 @@ address.
 | ------------------------------------------- | ----------------------------------------------------------------------- | --------------- |
 | Global external Application Load Balancer   | $0.025/hour for the first five forwarding rules + $0.008/GiB each way    | $18.25          |
 | Cloud Armor Standard                        | $5 per policy + $1 per rule + $0.75 per million requests                 | $7 with the two rules in §3 |
-| Cloud Run and Cloud CDN                     | By usage. Cloud Run scales to zero                                       | By usage        |
-| Cloud NGFW Standard, for the FQDN rule in §4 | By the amount of traffic it evaluates                                   | By usage        |
+| Cloud Run, request-based billing            | $0.000024 per vCPU-second + $0.0000025 per GiB-second + $0.40 per million requests. Each month the first 180,000 vCPU-seconds, 360,000 GiB-seconds and 2 million requests are free | $0 while idle   |
+| Cloud CDN                                   | $0.08/GiB served from cache (North America, first 10 TiB) + $0.01/GiB cache fill + $0.0075 per 10,000 lookups | By usage        |
+| Cloud NGFW Standard, for the FQDN rule in §4 | $0.0193 per GiB of traffic it evaluates. Essentials rules are free        | $1.93 per 100 GiB |
 | Cloud IDS endpoint (optional)               | $1.50/hour + $0.07/GB                                                    | $1,095          |
-| LB/Cloud Armor, Cloud Run and NAT logs       | Chargeable log ingestion/storage; sampling and duplicate copies affect volume | By usage |
+| LB/Cloud Armor and Cloud Run logs            | $0.50/GiB after the first 50 GiB per project each month; sampling and duplicate copies affect volume | By usage |
+| NAT and firewall logs                        | $0.25/GiB, with no free allotment                                        | By usage        |
 
 The load balancer and Cloud Armor are about $25 a month before traffic and logging, and a
 Cloud Run backend costs nothing while idle. Cloud IDS is the one large fixed
