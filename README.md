@@ -91,6 +91,13 @@ teardown.
 
 ---
 
+## License
+
+The guides, commands and site code in this repository are released under the
+[MIT License](LICENSE). Use them, adapt them and ship them. They are reference
+material provided as-is: review every command against your own environment
+before running it.
+
 ## Trademarks
 
 AWS and the AWS logo are trademarks of Amazon.com, Inc. or its affiliates;
