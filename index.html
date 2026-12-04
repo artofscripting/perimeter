@@ -113,7 +113,15 @@
               <img src="gcp/logo.svg" alt=""> Google Cloud
             </button>
           </div>
+          <div class="tools">
+            <button class="tool-btn" id="values-open" type="button" aria-haspopup="dialog">Your values<span class="badge" id="values-badge" hidden></span></button>
+          </div>
         </div>
+        <p class="values-note" id="values-note" hidden>
+          <span id="values-note-text"></span>
+          <button type="button" class="link-btn" id="values-edit">Edit</button>
+          <button type="button" class="link-btn" id="values-clear">Use the examples again</button>
+        </p>
 
         <div class="guide-layout">
           <aside class="toc" id="toc"></aside>
@@ -143,6 +151,24 @@
       Amazon, Microsoft or Google.</p>
     </div>
   </footer>
+
+  <!-- Your values: the fields are built by app.js from its list of placeholders -->
+  <dialog class="values" id="values-dialog" aria-labelledby="values-title">
+    <form id="values-form" novalidate>
+      <header>
+        <h2 id="values-title">Your values</h2>
+        <button type="button" class="x" id="values-close" aria-label="Close">&times;</button>
+      </header>
+      <p class="lead">Fill in what you know and every command in the guides is rewritten with it.
+        Leave a field empty to keep the guide&rsquo;s example. Values are saved in this browser only:
+        nothing is sent anywhere.</p>
+      <div id="values-fields"></div>
+      <footer>
+        <button type="button" class="btn" id="values-reset">Use the examples again</button>
+        <button type="submit" class="btn primary">Apply to the guides</button>
+      </footer>
+    </form>
+  </dialog>
 
   <!-- libs: version-pinned, and refused by the browser if the bytes ever differ -->
   <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"

@@ -145,6 +145,65 @@ figure.diagram figcaption { color: var(--muted); font-size: .88rem; text-align: 
 .tab[data-p="azure"] { --tab-accent: #0078d4; }
 .tab[data-p="gcp"]   { --tab-accent: #1a73e8; }
 
+/* toolbar actions (your values, and later print) */
+.tools { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+.tool-btn {
+  display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font: inherit; font-weight: 700;
+  color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 999px; padding: 8px 16px;
+}
+.tool-btn:hover { border-color: var(--accent); }
+.tool-btn .badge {
+  min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; font-size: .75rem; line-height: 20px;
+  text-align: center; color: var(--bg); background: var(--text);
+}
+.values-note {
+  margin: -6px 0 20px; padding: 10px 14px; font-size: .9rem; color: var(--text);
+  background: var(--accent-soft); border: 1px solid var(--border); border-radius: 10px;
+}
+.link-btn { font: inherit; font-weight: 700; color: var(--accent); background: none; border: none; padding: 0; margin-left: 12px; cursor: pointer; }
+.link-btn:hover { text-decoration: underline; }
+.values-note[hidden], .tool-btn[hidden], .tool-btn .badge[hidden] { display: none; }
+
+/* a value of the reader's own, swapped into a command */
+.markdown-body .val {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border-bottom: 1px dashed var(--accent); border-radius: 3px; padding: 0 1px; cursor: help;
+}
+
+/* the "your values" dialog */
+dialog.values {
+  width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: 0; overflow: auto;
+  color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow);
+}
+dialog.values::backdrop { background: rgba(8, 12, 20, .55); }
+dialog.values form { padding: 22px 24px 20px; }
+dialog.values header { display: flex; align-items: center; justify-content: space-between; }
+dialog.values h2 { margin: 0; font-size: 1.3rem; color: var(--heading); }
+dialog.values .x { font-size: 1.6rem; line-height: 1; color: var(--muted); background: none; border: none; cursor: pointer; padding: 0 4px; }
+dialog.values .x:hover { color: var(--text); }
+dialog.values .lead { margin: 10px 0 16px; color: var(--muted); font-size: .92rem; }
+dialog.values fieldset { border: 1px solid var(--border); border-radius: 10px; margin: 0 0 14px; padding: 6px 14px 12px; }
+dialog.values legend { padding: 0 6px; font-size: .78rem; font-weight: 800; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); }
+dialog.values .field { display: grid; grid-template-columns: 150px 1fr; align-items: center; column-gap: 12px; margin-top: 10px; }
+dialog.values label { font-weight: 600; font-size: .92rem; }
+dialog.values input {
+  width: 100%; font-family: var(--mono); font-size: .9rem; color: var(--text); background: var(--surface);
+  border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+}
+dialog.values input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+dialog.values .msg { grid-column: 2; margin: 4px 0 0; min-height: 0; font-size: .8rem; color: var(--muted); }
+dialog.values .field.bad input { border-color: var(--danger); }
+dialog.values .field.bad .msg { color: var(--danger); }
+dialog.values footer { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap; margin-top: 18px; }
+.btn { font: inherit; font-weight: 700; cursor: pointer; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 999px; padding: 9px 18px; }
+.btn:hover { border-color: var(--accent); }
+.btn.primary { color: var(--bg); background: var(--heading); border-color: var(--heading); }
+@media (max-width: 520px) {
+  dialog.values .field { grid-template-columns: 1fr; row-gap: 4px; }
+  dialog.values .msg { grid-column: 1; }
+  .tools { margin-left: 0; }
+}
+
 .guide-layout { display: grid; grid-template-columns: 240px 1fr; gap: 36px; align-items: start; }
 @media (max-width: 960px) { .guide-layout { grid-template-columns: 1fr; } .toc { display: none; } }
 

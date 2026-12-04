@@ -43,6 +43,10 @@ each cloud. Deep-link a guide with `#aws`, `#azure`, `#gcp` (baseline) or
 address too: use the `#` that appears beside a heading, for example
 `#aws/edge/teardown`.
 
+**Your values**, above the guide, takes your real ranges, regions, project and
+hostname once and rewrites every command with them, marking each place it
+changed. They are stored in your browser only and never leave it.
+
 The page is locked down the way the guides ask you to lock down everything
 else. The two third-party scripts it loads are version-pinned and checked
 against an integrity hash, and a content security policy refuses inline script,

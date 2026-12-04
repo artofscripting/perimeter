@@ -154,7 +154,9 @@
     addHeadingIds(docEl);
     fixLinks(docEl, base);
     addSourceViewers(docEl);
+    applyValues(docEl);
     highlight(docEl);
+    markValues(docEl);
     addCopyButtons(docEl);
     buildToc(docEl);
     addHeadingAnchors(docEl);
@@ -256,7 +258,9 @@
             pre.appendChild(code);
             body.innerHTML = "";
             body.appendChild(pre);
+            applyValues(body);
             highlight(body);
+            markValues(body);
             addCopyButtons(body);
             var p = document.createElement("p");
             p.className = "src-link";
@@ -308,6 +312,236 @@
       });
       wrap.appendChild(btn);
     });
+  }
+
+  /* ---- your values ----
+     The guides use the same few placeholders throughout. The reader can supply
+     real ones once; they are stored in this browser and swapped into every
+     command. Each swapped value is marked so it is obvious what was changed. */
+  var STORE_KEY = "perimeter.values.v1";
+  var MARK_BASE = 0xE000, MARK_END = "\uE0FF";   // private-use characters that survive highlighting
+
+  function checkCidr(raw) {
+    var m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?$/.exec(raw);
+    if (!m) return { error: "Use an IPv4 range such as 203.0.113.0/24, or a single address." };
+    var o = [m[1], m[2], m[3], m[4]].map(Number);
+    var bits = m[5] === undefined ? 32 : Number(m[5]);
+    if (o.some(function (x) { return x > 255; }) || bits > 32) return { error: "That is not a valid IPv4 range." };
+    if (bits === 0) return { error: "A /0 range admits the whole internet, which defeats the allowlist." };
+    var ip = ((o[0] << 24) | (o[1] << 16) | (o[2] << 8) | o[3]) >>> 0;
+    var mask = bits === 32 ? 0xFFFFFFFF : (~(0xFFFFFFFF >>> bits)) >>> 0;
+    var net = (ip & mask) >>> 0;
+    var value = [net >>> 24, (net >>> 16) & 255, (net >>> 8) & 255, net & 255].join(".") + "/" + bits;
+    var notes = [];
+    if (value !== raw) notes.push("Will be written as " + value + ".");
+    if (bits < 16) notes.push("That is a wide range: " + Math.pow(2, 32 - bits).toLocaleString("en-US") + " addresses.");
+    return { value: value, note: notes.join(" ") };
+  }
+  function checkPattern(re, message) {
+    return function (raw) { return re.test(raw) ? { value: raw } : { error: message }; };
+  }
+
+  /* rules: each pattern has one leading group (the context to keep) followed
+     by the guide's example, which is what gets replaced. */
+  var FIELDS = [
+    { key: "cidr1", group: "Known networks (the allowlist)", label: "Office or HQ range", example: "203.0.113.0/24",
+      check: checkCidr, rules: [/(^|[^\d.])203\.0\.113\.0\/24(?!\d)/g] },
+    { key: "cidr2", group: "Known networks (the allowlist)", label: "VPN egress", example: "198.51.100.7/32",
+      check: checkCidr, rules: [/(^|[^\d.])198\.51\.100\.7\/32(?!\d)/g] },
+    { key: "cidr3", group: "Known networks (the allowlist)", label: "Admin address", example: "192.0.2.10/32",
+      check: checkCidr, rules: [/(^|[^\d.])192\.0\.2\.10\/32(?!\d)/g] },
+    { key: "host", group: "Public app (edge guides)", label: "Public hostname", example: "app.example.com",
+      check: function (raw) {
+        var v = raw.toLowerCase();
+        return /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/.test(v)
+          ? { value: v } : { error: "Use a host name such as app.example.com, without https://." };
+      },
+      rules: [/(^|[^\w.-])app\.example\.com(?![\w-])/g] },
+    { key: "awsRegion", group: "AWS", label: "Region", example: "us-east-1", exact: true,
+      check: checkPattern(/^[a-z]{2}(-[a-z]+)+-\d$/, "Use a region code such as eu-west-1."),
+      rules: [/(AWS_DEFAULT_REGION=)us-east-1(?![\w-])/g, /(secretsmanager\.)us-east-1(?=\.amazonaws\.com)/g, /(\bregion\s*=\s*")us-east-1(?=")/g] },
+    { key: "azLocation", group: "Azure", label: "Location", example: "eastus", exact: true,
+      check: checkPattern(/^[a-z][a-z0-9]{3,29}$/, "Use a location name such as westeurope."),
+      rules: [/(\bLOCATION=)eastus(?![\w-])/g, /(\blocation\s*=\s*")eastus(?=")/g] },
+    { key: "gcpProject", group: "Google Cloud", label: "Project ID", example: "perimeter-prod", exact: true,
+      check: checkPattern(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/, "Use a project ID: 6 to 30 lowercase letters, digits or hyphens."),
+      rules: [/(\bPROJECT=)perimeter-prod(?![\w-])/g, /(\bproject_id\s*=\s*")perimeter-prod(?=")/g] },
+    { key: "gcpRegion", group: "Google Cloud", label: "Region", example: "us-central1", exact: true,
+      check: checkPattern(/^[a-z]+-[a-z]+\d+$/, "Use a region name such as europe-west4."),
+      rules: [/(\bREGION=)us-central1(?![\w-])/g, /(\bregion\s*=\s*")us-central1(?=")/g] }
+  ];
+
+  /* Only values that still pass their own check are used, so a hand-edited
+     store cannot put arbitrary text into the page. */
+  function loadValues() {
+    var out = {}, raw = {};
+    try { raw = JSON.parse(localStorage.getItem(STORE_KEY) || "{}") || {}; } catch (e) { raw = {}; }
+    FIELDS.forEach(function (f) {
+      if (typeof raw[f.key] !== "string" || !raw[f.key]) return;
+      var r = f.check(raw[f.key]);
+      if (r.value && r.value !== f.example) out[f.key] = r.value;
+    });
+    return out;
+  }
+  function saveValues() {
+    try {
+      if (Object.keys(values).length) localStorage.setItem(STORE_KEY, JSON.stringify(values));
+      else localStorage.removeItem(STORE_KEY);
+    } catch (e) { /* private browsing: the values simply last for this visit */ }
+  }
+  var values = loadValues();
+
+  /* Swap the examples for the reader's values in code, wrapping each one in
+     marker characters. Runs before highlighting, when each code element still
+     holds plain text. The text diagrams are left alone: different lengths
+     would break the drawing. */
+  function applyValues(root) {
+    var active = FIELDS.filter(function (f) { return values[f.key]; });
+    if (!active.length) return;
+    root.querySelectorAll("code").forEach(function (code) {
+      if (code.closest("details:not(.src)")) return;
+      var inline = !code.closest("pre");
+      var walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT), n, nodes = [];
+      while ((n = walker.nextNode())) nodes.push(n);
+      nodes.forEach(function (t) {
+        var before = t.nodeValue, text = before;
+        active.forEach(function (f) {
+          var open = String.fromCharCode(MARK_BASE + FIELDS.indexOf(f));
+          var put = open + values[f.key] + MARK_END;
+          if (f.exact && inline && text === f.example) { text = put; return; }
+          f.rules.forEach(function (re) {
+            re.lastIndex = 0;
+            text = text.replace(re, function (m, pre) { return pre + put; });
+          });
+        });
+        if (text !== before) t.nodeValue = text;
+      });
+    });
+  }
+
+  /* Turn each marked value into a highlighted span, and drop any marker that
+     highlighting split across two nodes. */
+  function markValues(root) {
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), n, hits = [];
+    while ((n = walker.nextNode())) if (/[\uE000-\uE0FF]/.test(n.nodeValue)) hits.push(n);
+    hits.forEach(function (t) {
+      var parts = t.nodeValue.split(/([\uE000-\uE0FE][^\uE000-\uE0FF]*\uE0FF)/);
+      var frag = document.createDocumentFragment();
+      parts.forEach(function (part) {
+        var m = /^([\uE000-\uE0FE])([^\uE000-\uE0FF]*)\uE0FF$/.exec(part);
+        var f = m ? FIELDS[m[1].charCodeAt(0) - MARK_BASE] : null;
+        if (f) {
+          var span = document.createElement("span");
+          span.className = "val";
+          span.title = "Your value. The guide's example is " + f.example;
+          span.textContent = m[2];
+          frag.appendChild(span);
+        } else if (part) {
+          frag.appendChild(document.createTextNode(part.replace(/[\uE000-\uE0FF]/g, "")));
+        }
+      });
+      t.parentNode.replaceChild(frag, t);
+    });
+  }
+
+  /* Re-render the guide on screen without losing the reader's place. */
+  function repaintInPlace() {
+    var key = current.p + ":" + current.v;
+    if (!cache[key]) return;
+    var heads = docEl.querySelectorAll("h2[id], h3[id]"), anchor = null, offset = 0;
+    for (var i = 0; i < heads.length; i++) {
+      var top = heads[i].getBoundingClientRect().top;
+      if (top >= 0) { anchor = heads[i].id; offset = top; break; }
+    }
+    paint(cache[key], PROVIDERS[current.p].base, {});
+    var el = anchor ? document.getElementById(anchor) : null;
+    if (el) window.scrollBy({ top: el.getBoundingClientRect().top - offset, behavior: "instant" });
+  }
+
+  function showValuesState() {
+    var count = Object.keys(values).length;
+    var badge = document.getElementById("values-badge"), note = document.getElementById("values-note");
+    badge.hidden = !count; badge.textContent = count ? String(count) : "";
+    note.hidden = !count;
+    document.getElementById("values-note-text").textContent = count
+      ? "Commands show " + (count === 1 ? "one value of yours" : count + " values of yours") + ", highlighted where they appear."
+      : "";
+  }
+
+  function initValues() {
+    var dialog = document.getElementById("values-dialog"), form = document.getElementById("values-form");
+    var holder = document.getElementById("values-fields"), groups = {}, rows = [];
+    if (!dialog || !dialog.showModal) {            // very old browser: hide the feature rather than half-work
+      document.getElementById("values-open").hidden = true;
+      return;
+    }
+    FIELDS.forEach(function (f) {
+      var set = groups[f.group];
+      if (!set) {
+        set = groups[f.group] = document.createElement("fieldset");
+        var legend = document.createElement("legend");
+        legend.textContent = f.group;
+        set.appendChild(legend);
+        holder.appendChild(set);
+      }
+      var row = document.createElement("div"), label = document.createElement("label");
+      var input = document.createElement("input"), msg = document.createElement("p");
+      var id = "val-" + f.key;
+      row.className = "field"; msg.className = "msg"; msg.id = id + "-msg";
+      label.htmlFor = id; label.textContent = f.label;
+      input.id = id; input.name = f.key; input.type = "text"; input.placeholder = f.example;
+      input.autocomplete = "off"; input.spellcheck = false;
+      input.setAttribute("autocapitalize", "none"); input.setAttribute("aria-describedby", msg.id);
+      row.appendChild(label); row.appendChild(input); row.appendChild(msg);
+      set.appendChild(row);
+      var entry = { f: f, input: input, msg: msg, row: row };
+      rows.push(entry);
+      input.addEventListener("input", function () { judge(entry); });
+    });
+
+    /* returns the value to store ("" for the example), or null when invalid */
+    function judge(entry) {
+      var raw = entry.input.value.trim();
+      entry.row.classList.remove("bad");
+      entry.input.removeAttribute("aria-invalid");
+      entry.msg.textContent = "";
+      if (!raw) return "";
+      var r = entry.f.check(raw);
+      if (r.error) {
+        entry.row.classList.add("bad");
+        entry.input.setAttribute("aria-invalid", "true");
+        entry.msg.textContent = r.error;
+        return null;
+      }
+      entry.msg.textContent = r.note || "";
+      return r.value === entry.f.example ? "" : r.value;
+    }
+    function fill() {
+      rows.forEach(function (entry) { entry.input.value = values[entry.f.key] || ""; judge(entry); });
+    }
+    function openDialog() { fill(); dialog.showModal(); }
+    function clearValues() { values = {}; saveValues(); showValuesState(); repaintInPlace(); }
+
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var next = {}, firstBad = null;
+      rows.forEach(function (entry) {
+        var v = judge(entry);
+        if (v === null) { firstBad = firstBad || entry.input; return; }
+        if (v) next[entry.f.key] = v;
+      });
+      if (firstBad) { firstBad.focus(); return; }
+      values = next; saveValues(); showValuesState();
+      dialog.close();
+      repaintInPlace();
+    });
+    document.getElementById("values-open").addEventListener("click", openDialog);
+    document.getElementById("values-edit").addEventListener("click", openDialog);
+    document.getElementById("values-close").addEventListener("click", function () { dialog.close(); });
+    document.getElementById("values-reset").addEventListener("click", function () { dialog.close(); clearValues(); });
+    document.getElementById("values-clear").addEventListener("click", clearValues);
+    dialog.addEventListener("click", function (e) { if (e.target === dialog) dialog.close(); });   // click on the backdrop
+    showValuesState();
   }
 
   /* ---- sections ---- */
@@ -414,6 +648,7 @@
   function init() {
     configureMarked();
     registerHcl();
+    initValues();
     tabs.forEach(function (t) {
       t.addEventListener("click", function () { go(t.dataset.p, current.v); });
     });
