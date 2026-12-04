@@ -156,11 +156,12 @@ mirror traffic to **Cloud IDS** for intrusion detection.
 ```bash
 # Example: allow egress to an approved FQDN set, deny the rest (already default-denied)
 gcloud compute network-firewall-policies create fp-edge --global
-gcloud compute network-firewall-policies rules create 1000 --firewall-policy fp-edge --global \
+gcloud compute network-firewall-policies rules create 1000 --firewall-policy fp-edge \
+  --global-firewall-policy \
   --action allow --direction EGRESS --layer4-configs tcp:443 \
   --dest-fqdns api.stripe.com --enable-logging
-gcloud compute network-firewall-policies associations create \
-  --firewall-policy fp-edge --network net-perimeter --global
+gcloud compute network-firewall-policies associations create --name fp-edge-net \
+  --firewall-policy fp-edge --network net-perimeter --global-firewall-policy
 ```
 
 Keep **Cloud NAT** for any non-Google egress so backends never get public IPs.
@@ -253,6 +254,39 @@ curl -s "https://app.example.com/?q=' OR 1=1--" -o /dev/null -w '%{http_code}\n'
 
 ---
 
+## Teardown
+
+Delete from the front end inwards: each load balancer part can only be removed
+once nothing refers to it. This leaves the private baseline untouched.
+
+```bash
+# Front end first: forwarding rule -> HTTPS proxy -> URL map -> backend service -> NEG
+gcloud compute forwarding-rules delete fr-app --global -q
+gcloud compute target-https-proxies delete hp-app --global -q
+gcloud compute url-maps delete um-app --global -q
+gcloud compute backend-services delete bes-app --global -q
+gcloud compute network-endpoint-groups delete neg-app --region $REGION -q
+gcloud compute ssl-certificates delete cert-app --global -q
+gcloud compute addresses delete ip-app --global -q
+
+# The WAF policy (deletable once no backend service uses it)
+gcloud compute security-policies delete armor-app -q
+
+# Egress firewall policy: remove its association with the network, then the policy
+gcloud compute network-firewall-policies associations delete --name fp-edge-net \
+  --firewall-policy fp-edge --global-firewall-policy
+gcloud compute network-firewall-policies delete fp-edge --global -q
+
+# The backend itself
+gcloud run services delete perimeter-app --region $REGION -q
+```
+
+Deleting the backend service also switches off IAP for it. Remove the
+`app.example.com` DNS record as well, so the name stops pointing at a released
+address.
+
+---
+
 ## Doing it by hand (Google Cloud console)
 
 ### A. Private backend
@@ -293,6 +327,17 @@ curl -s "https://app.example.com/?q=' OR 1=1--" -o /dev/null -w '%{http_code}\n'
    (**blocked**); send a SQLi-looking query (**403** from Cloud Armor); confirm
    Cloud Run shows ingress **Internal and Cloud Load Balancing** and Cloud SQL has
    **no public IP**.
+
+### G. Teardown
+7. **Network services ▸ Load balancing** → select the load balancer → **Delete**,
+   ticking the backend service `bes-app` so it is removed with it. Then delete
+   the network endpoint group `neg-app` and the certificate `cert-app`, and
+   under **VPC network ▸ IP addresses** release `ip-app`.
+8. **Network Security ▸ Cloud Armor** → delete `armor-app`.
+9. **VPC network ▸ Firewall policies** → open `fp-edge` → remove its association
+   with `net-perimeter` → **Delete** the policy.
+10. **Cloud Run** → select `perimeter-app` → **Delete**. Finally remove the
+    `app.example.com` DNS record.
 
 ---
 

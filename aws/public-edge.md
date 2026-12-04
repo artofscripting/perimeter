@@ -351,6 +351,76 @@ curl -s "https://app.example.com/?q=<script>alert(1)</script>" -o /dev/null -w '
 
 ---
 
+## Teardown
+
+Remove the edge in reverse dependency order. This takes the public entry point
+away and leaves the private baseline untouched. The ALB, Network Firewall and
+NAT gateway bill by the hour, so delete those first if you are only pausing.
+
+```bash
+# 1. Remove the app.example.com alias record in Route 53, then disable and delete
+#    CloudFront. A distribution must be Disabled and fully Deployed before it can
+#    be deleted (allow several minutes).
+DIST_ID=<distribution-id>
+ETAG=$(aws cloudfront get-distribution-config --id "$DIST_ID" --query ETag --output text)
+aws cloudfront get-distribution-config --id "$DIST_ID" --query DistributionConfig > cf-off.json
+#    Edit cf-off.json: set the top-level "Enabled" to false. Then:
+aws cloudfront update-distribution --id "$DIST_ID" --if-match "$ETAG" \
+  --distribution-config file://cf-off.json
+aws cloudfront wait distribution-deployed --id "$DIST_ID"
+aws cloudfront delete-distribution --id "$DIST_ID" \
+  --if-match "$(aws cloudfront get-distribution --id "$DIST_ID" --query ETag --output text)"
+
+# 2. The WAF web ACL (CLOUDFRONT scope lives in us-east-1). It can only be deleted
+#    once no distribution uses it.
+WAF_ID=$(aws wafv2 list-web-acls --scope CLOUDFRONT --region us-east-1 \
+  --query "WebACLs[?Name=='perimeter-waf'].Id" --output text)
+WAF_LOCK=$(aws wafv2 get-web-acl --scope CLOUDFRONT --region us-east-1 \
+  --name perimeter-waf --id "$WAF_ID" --query LockToken --output text)
+aws wafv2 delete-web-acl --scope CLOUDFRONT --region us-east-1 \
+  --name perimeter-waf --id "$WAF_ID" --lock-token "$WAF_LOCK"
+
+# 3. The load balancer (its listeners and rules go with it), then the target group.
+aws elbv2 delete-load-balancer --load-balancer-arn "$ALB_ARN"
+aws elbv2 wait load-balancers-deleted --load-balancer-arns "$ALB_ARN"
+aws elbv2 delete-target-group --target-group-arn "$TG_ARN"
+
+# 4. Network Firewall, if you built §5. First point the edge route tables away
+#    from the firewall endpoint, then delete firewall -> policy -> rule group.
+aws network-firewall delete-firewall --firewall-name <firewall-name>
+#    Wait until describe-firewall returns ResourceNotFoundException, then:
+aws network-firewall delete-firewall-policy --firewall-policy-name <policy-name>
+aws network-firewall delete-rule-group --rule-group-name egress-allow --type STATEFUL
+#    NAT gateway and its Elastic IP, if you created them:
+aws ec2 delete-nat-gateway --nat-gateway-id <nat-gateway-id>
+aws ec2 wait nat-gateway-deleted --nat-gateway-ids <nat-gateway-id>
+aws ec2 release-address --allocation-id <eip-allocation-id>
+
+# 5. Unhook the app VPC: drop the rule that trusts the ALB SG and the route to
+#    the edge CIDR, then delete the peering connection.
+aws ec2 revoke-security-group-ingress --group-id <app-workload-sg> \
+  --protocol tcp --port 443 --source-group "$ALB_SG"
+aws ec2 delete-route --route-table-id <app-private-rt> --destination-cidr-block 10.1.0.0/16
+aws ec2 delete-vpc-peering-connection --vpc-peering-connection-id "$PCX"
+
+# 6. The edge VPC itself: security group, subnets, internet gateway, VPC.
+#    (Delete any custom route tables you created in it first.)
+aws ec2 delete-security-group --group-id "$ALB_SG"
+for S in "$PUB_A" "$PUB_B" "$FW_A"; do aws ec2 delete-subnet --subnet-id "$S"; done
+aws ec2 detach-internet-gateway --internet-gateway-id "$IGW" --vpc-id "$EDGE_VPC"
+aws ec2 delete-internet-gateway --internet-gateway-id "$IGW"
+aws ec2 delete-vpc --vpc-id "$EDGE_VPC"
+```
+
+> If `delete-security-group` or `delete-subnet` reports a `DependencyViolation`,
+> the load balancer's network interfaces are still being released. Wait a minute
+> and run it again.
+
+A Cognito user pool or ACM certificate created for the app is separate from the
+network and stays until you delete it.
+
+---
+
 ## Doing it by hand (web console)
 
 All of the above can be built in the console. Set your **Region** first.
@@ -368,7 +438,7 @@ All of the above can be built in the console. Set your **Region** first.
 
 ### C. Web gateway (ALB)
 4. **EC2 ▸ Security Groups ▸ Create** → `edge-alb-sg`, inbound HTTPS 443 from
-   *Anywhere* (tightened in step I).
+   *Anywhere* (tightened in step 10).
 5. **EC2 ▸ Load Balancers ▸ Create ▸ Application Load Balancer** →
    internet-facing, the two public subnets, SG `edge-alb-sg`. **Listeners**: HTTPS
    443, ACM certificate `app.example.com`. **Target group**: type **IP
@@ -381,7 +451,7 @@ All of the above can be built in the console. Set your **Region** first.
 7. **WAF & Shield ▸ Web ACLs ▸ Create web ACL** → Region **Global (CloudFront)**.
    Add managed rule groups: *Core rule set*, *Known bad inputs*, *Amazon IP
    reputation*; add a **Rate-based rule** (e.g. 2000 / 5 min / IP). Set rules to
-   **Count** first, then Block. (You'll associate it to CloudFront in step H.)
+   **Count** first, then Block. (You'll associate it to CloudFront in step 9.)
 
 ### E. Network firewall (optional)
 8. **VPC ▸ Network Firewall ▸ Firewall policies ▸ Create** with a stateful
@@ -410,6 +480,25 @@ All of the above can be built in the console. Set your **Region** first.
 13. Browse `https://app.example.com` (expect the app, or a login redirect); hit
     the raw ALB DNS (expect **403**); send an XSS-looking query string (expect
     **403** from WAF); confirm the app instance shows **no public IP**.
+
+### I. Teardown
+14. **Route 53** → delete the `app.example.com` alias record. **CloudFront ▸
+    Distributions** → select the distribution → **Disable**; when its status
+    returns to *Deployed*, select it again → **Delete**.
+15. **WAF & Shield ▸ Web ACLs** (Region **Global (CloudFront)**) → delete
+    `perimeter-waf`.
+16. **EC2 ▸ Load Balancers** → delete `perimeter-alb`. **Target Groups** → delete
+    `perimeter-tg`.
+17. If you built step 8: put the edge route tables back to the internet gateway,
+    then **VPC ▸ Network Firewall** → delete the **firewall**, then its
+    **policy**, then the **rule group**. **NAT gateways** → delete; **Elastic
+    IPs** → release the address.
+18. In the **baseline** VPC: on the app workload SG remove the inbound rule whose
+    source is `edge-alb-sg`, and in its route table remove the `10.1.0.0/16`
+    route. **VPC ▸ Peering connections** → delete the connection.
+19. **VPC ▸ Your VPCs** → select `perimeter-edge` → **Actions ▸ Delete VPC**. The
+    console removes its subnets, route tables, security groups and internet
+    gateway with it.
 
 ---
 

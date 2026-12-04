@@ -252,6 +252,41 @@ curl -s "https://app.example.com/?q=' OR 1=1--" -o /dev/null -w '%{http_code}\n'
 
 ---
 
+## Teardown
+
+The edge shares the baseline's resource group, so remove it piece by piece to
+keep the private baseline running. Azure Firewall, Application Gateway and Front
+Door Premium all carry a fixed hourly or monthly charge, so they go first.
+
+```bash
+# Front Door first. Deleting the profile removes its endpoint, origin group,
+# origin (with its Private Link request on the app), route and security policy.
+az afd profile delete -g $RG --profile-name afd-perimeter
+az network front-door waf-policy delete -g $RG -n wafAfd
+
+# Firewall: detach the app subnet's route table so egress stops pointing at the
+# firewall, then delete the route table, the firewall and its public IP.
+az network vnet subnet update -g $RG --vnet-name vnet-perimeter -n snet-app --route-table null
+az network route-table delete -g $RG -n <route-table-name>
+az network firewall delete -g $RG -n fw-edge
+az network public-ip delete -g $RG -n pip-fw
+
+# Application Gateway, then its WAF policy and public IP
+az network application-gateway delete -g $RG -n agw-perimeter
+az network application-gateway waf-policy delete -g $RG -n waf-agw
+az network public-ip delete -g $RG -n pip-agw
+
+# Peering in both directions, then the hub VNet
+az network vnet peering delete -g $RG -n app-to-edge --vnet-name vnet-perimeter
+az network vnet peering delete -g $RG -n edge-to-app --vnet-name vnet-edge
+az network vnet delete -g $RG -n vnet-edge
+```
+
+To remove everything, baseline included, delete the resource group instead
+(`az group delete -n $RG --yes --no-wait`).
+
+---
+
 ## Doing it by hand (Azure portal)
 
 ### A. Hub VNet + peering
@@ -293,6 +328,20 @@ curl -s "https://app.example.com/?q=' OR 1=1--" -o /dev/null -w '%{http_code}\n'
 10. Browse `https://app.example.com` (app or login); hit the raw
     `*.azurewebsites.net` host (**blocked**); send a SQLi-looking query (**403**);
     confirm App Service **Networking ▸ Public network access = Disabled**.
+
+### G. Teardown
+11. **Front Door and CDN profiles** → `afd-perimeter` → **Delete**. Then **Web
+    Application Firewall policies** → delete `wafAfd`.
+12. **vnet-perimeter ▸ Subnets ▸ snet-app** → set **Route table** to **None** →
+    **Save**, then delete the route table. **Firewalls** → delete `fw-edge`, then
+    its public IP `pip-fw`.
+13. **Application gateways** → delete `agw-perimeter`, then the WAF policy
+    `waf-agw` and the public IP `pip-agw`.
+14. **vnet-edge ▸ Peerings** → delete the peering and confirm removing the
+    matching one on `vnet-perimeter`. Then delete `vnet-edge`.
+
+To remove everything, baseline included, delete the resource group
+`rg-perimeter` instead.
 
 ---
 
