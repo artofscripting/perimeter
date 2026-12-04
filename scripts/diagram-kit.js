@@ -79,19 +79,24 @@ export function render(spec, theme, icons, logos) {
 
   const card = (x, y, w, h, body, { stroke = c.cardStroke, width = 1.5, fill = c.card, tint } = {}) =>
     `<g class="card"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12" fill="${fill}" stroke="${stroke}" stroke-width="${width}" filter="url(#shadow)"/>${tint ? `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12" fill="${accent}" fill-opacity="${tint}"/>` : ""}${body}</g>`;
+  const providerBadge = (provider, x, y) => {
+    if (!logos?.[provider]) throw new Error(`Unknown provider logo: ${provider}`);
+    const artwork = logos[provider].replace(/^<svg\b/, `<svg x="${x + 10}" y="${y + 6}" width="140" height="52"`);
+    return `<g class="provider-logo" data-provider="${esc(provider)}" aria-hidden="true"><rect x="${x}" y="${y}" width="160" height="64" rx="12" fill="#ffffff" stroke="${c.cardStroke}" stroke-width="1.5"/>${artwork}</g>`;
+  };
 
   out.push(`<rect width="${spec.width}" height="${height}" fill="${c.bg}"/>`);
-  out.push(text(40, 46, spec.title, { size: 24, weight: 700, color: c.title, max: maxHeading(spec.titleMax), heading: !!logo }));
-  out.push(text(40, 72, spec.subtitle, { size: 14, color: c.subtitle, max: maxHeading(spec.subtitleMax), heading: !!logo }));
-  if (logo) {
-    const artwork = logo.replace(/^<svg\b/, `<svg x="${logoX + 10}" y="22" width="140" height="52"`);
-    out.push(`<g class="provider-logo" data-provider="${esc(spec.providerLogo)}" aria-hidden="true"><rect x="${logoX}" y="16" width="160" height="64" rx="12" fill="#ffffff" stroke="${c.cardStroke}" stroke-width="1.5"/>${artwork}</g>`);
-  }
+  out.push(text(40, 46, spec.title, { size: 24, weight: 700, color: c.title, max: maxHeading(spec.titleMax), heading: !!logo || spec.measureHeadings }));
+  out.push(text(40, 72, spec.subtitle, { size: 14, color: c.subtitle, max: maxHeading(spec.subtitleMax), heading: !!logo || spec.measureHeadings }));
+  if (logo) out.push(providerBadge(spec.providerLogo, logoX, 16));
   if (bodyOffset) out.push(`<g transform="translate(0 ${bodyOffset})">`);
 
   for (const item of spec.items) {
     const { x, y, w } = item;
     switch (item.type) {
+      case "provider-logo":
+        out.push(providerBadge(item.provider, x, y));
+        break;
       case "boundary": {
         const neutral = item.tone === "neutral";
         const stroke = neutral ? c.neutralStroke : accent;

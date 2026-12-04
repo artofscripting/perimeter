@@ -125,7 +125,7 @@
             <button class="seg-btn" data-v="base" role="tab" aria-selected="true">Private baseline</button>
             <button class="seg-btn" data-v="edge" role="tab" aria-selected="false">Public edge app</button>
           </div>
-          <div class="tabs" role="tablist" aria-label="Cloud provider">
+          <div class="tabs" role="tablist" aria-label="Cloud provider or peering">
             <button class="tab" data-p="aws" role="tab" aria-selected="false">
               <img src="aws/logo.svg" alt=""> AWS
             </button>
@@ -135,7 +135,39 @@
             <button class="tab" data-p="gcp" role="tab" aria-selected="false">
               <img src="gcp/logo.svg" alt=""> Google Cloud
             </button>
+            <button class="tab" id="peering-tab" data-p="peering" role="tab" aria-selected="false">Peering</button>
           </div>
+          <section class="peering-controls" id="peering-controls" aria-labelledby="peering-title" hidden>
+            <h2 id="peering-title">Connect two cloud networks</h2>
+            <p>Choose two providers for a connection diagram and step-by-step setup guide.
+              Cross-cloud connections use encrypted Site-to-Site VPN, not native VPC/VNet peering.</p>
+            <div class="peering-selectors">
+              <label for="peering-a">Provider
+                <span class="peering-choice">
+                  <img id="peering-a-logo" src="aws/logo.svg" alt="">
+                  <select id="peering-a" aria-describedby="peering-hint">
+                    <option value="aws">AWS</option>
+                    <option value="azure">Azure</option>
+                    <option value="gcp">Google Cloud</option>
+                  </select>
+                </span>
+              </label>
+              <label for="peering-b">Connect to
+                <span class="peering-choice">
+                  <img id="peering-b-logo" src="azure/logo.svg" alt="">
+                  <select id="peering-b" aria-describedby="peering-hint">
+                    <option value="aws">AWS</option>
+                    <option value="azure" selected>Azure</option>
+                    <option value="gcp">Google Cloud</option>
+                  </select>
+                </span>
+              </label>
+            </div>
+            <p id="peering-status" role="status"></p>
+            <p class="peering-hint" id="peering-hint">Choose two different providers. Workload ranges must not overlap.
+              Your values updates diagram titles, summaries and region labels only;
+              peering setup examples keep the explicit address plan shown in the guide.</p>
+          </section>
           <div class="tools">
             <button class="tool-btn" id="values-open" type="button" aria-haspopup="dialog">Your values<span class="badge" id="values-badge" hidden></span></button>
             <button class="tool-btn" id="print-guide" type="button">Print / PDF</button>
@@ -180,10 +212,10 @@
     </div>
   </footer>
 
-  <!-- Search across all six guides: the index is built in the browser on first use -->
+  <!-- The guide search index is built in the browser on first use -->
   <dialog class="search" id="search-dialog" aria-label="Search the guides">
     <div class="search-box">
-      <input id="search-input" type="search" placeholder="Search all six guides" autocomplete="off" spellcheck="false"
+      <input id="search-input" type="search" placeholder="Search all guides" autocomplete="off" spellcheck="false"
              role="combobox" aria-expanded="true" aria-controls="search-results" aria-autocomplete="list">
       <button type="button" class="x" id="search-close" aria-label="Close">&times;</button>
     </div>

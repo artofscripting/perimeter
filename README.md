@@ -43,8 +43,18 @@ each cloud. Deep-link a guide with `#aws`, `#azure`, `#gcp` (baseline) or
 address too: use the `#` that appears beside a heading, for example
 `#aws/edge/teardown`.
 
-**Search** (the button in the header, or press `/`) looks through all six
-guides at once and takes you to the matching section.
+**Peering**, after the cloud buttons, connects the private networks of two
+clouds. Pick any two of AWS, Azure and Google Cloud to see that pair's diagram
+and step-by-step guide: [AWS + Azure](peering/aws-azure.md),
+[AWS + Google Cloud](peering/aws-gcp.md) and
+[Azure + Google Cloud](peering/azure-gcp.md). Native VPC/VNet peering does not
+work between clouds, so each guide builds a route-based IPsec Site-to-Site VPN
+with BGP, scoped routes and firewall rules, private DNS forwarding, logging,
+verification and teardown. All baselines use `10.0.0.0/16`, so readdress one
+side first. Deep-link a pair with `#peering/aws-gcp`.
+
+**Search** (the button in the header, or press `/`) looks through all the
+guides, including peering, and takes you to the matching section.
 
 **Your values**, above the guide, takes your real ranges, regions, project and
 hostname once and rewrites every command with them, marking each place it
@@ -69,7 +79,9 @@ then a count). These only change the diagrams, which the site redraws in the
 browser with `scripts/diagram-browser.js`. All values are stored in your browser only and never leave it. Each guide's
 checklist is tickable too, with its progress saved the same way. **Print / PDF**
 lays the current guide out as a clean document, and the header has a light/dark
-switch.
+switch. **Download PNG** beneath each architecture diagram saves the currently
+displayed light or dark version, including any applied values, at twice the
+diagram's native resolution. The image is generated in your browser.
 
 The page is locked down the way the guides ask you to lock down everything
 else. The two third-party scripts it loads are version-pinned and checked
@@ -83,7 +95,8 @@ other origins and any outbound request.
 
 ### Updating diagrams
 
-The Mermaid blocks in this README and the six guides are the diagram source.
+The Mermaid blocks in this README, the six cloud guides and the three peering
+guides are the diagram source.
 GitHub renders them directly; the website uses generated light and dark SVGs
 to retain its strict content security policy. Those SVGs are drawn from layout
 specs in `scripts/diagrams.js` (rendered by `scripts/diagram-kit.js`), so when

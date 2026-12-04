@@ -7,6 +7,7 @@
    URLs:  #aws            the AWS baseline guide
           #aws/edge       the AWS public-edge guide
           #aws/base/<id>  a section of a guide (same for /edge/<id>)
+          #peering/aws-azure  a cross-cloud connection (also aws-gcp, azure-gcp)
    ============================================================ */
 (function () {
   "use strict";
@@ -20,6 +21,12 @@
     base: { label: "Private baseline", file: "README.md" },
     edge: { label: "Public edge app",  file: "public-edge.md" }
   };
+  var PEERINGS = {
+    "aws-azure": { providers: ["aws", "azure"], label: "AWS + Azure", tunnels: 4 },
+    "aws-gcp": { providers: ["aws", "gcp"], label: "AWS + Google Cloud", tunnels: 4 },
+    "azure-gcp": { providers: ["azure", "gcp"], label: "Azure + Google Cloud", tunnels: 2 }
+  };
+  var lastVariant = "base", lastPeering = "aws-azure";
   var ACCENTS = { aws: "#ff9900", azure: "#0078d4", gcp: "#1a73e8" };
   var DIAGRAMS = {
     aws: {
@@ -67,9 +74,15 @@
   function titleOf(h) { return h.getAttribute("data-title") || h.textContent; }
   /* glide when asked to, unless the reader has asked for less motion */
   function motion(smooth) { return smooth && !calm.matches ? "smooth" : "instant"; }
+  function guideInfo(p, v) {
+    return p === "peering"
+      ? { label: PEERINGS[v].label + " peering", base: "peering", file: v + ".md" }
+      : { label: PROVIDERS[p].label + " \u00b7 " + VARIANTS[v].label, base: PROVIDERS[p].base, file: VARIANTS[v].file };
+  }
 
   /* ---- URLs ---- */
   function hashFor(p, v, slug) {
+    if (p === "peering") return "#peering/" + v + (slug ? "/" + slug : "");
     if (slug) return "#" + p + "/" + v + "/" + slug;
     return v === "edge" ? "#" + p + "/edge" : "#" + p;
   }
@@ -79,6 +92,11 @@
     if (!h) return null;
     var parts = h.split("/");
     var p = parts[0];
+    if (p === "peering") {
+      var pair = parts[1] || "aws-azure";
+      if (!Object.prototype.hasOwnProperty.call(PEERINGS, pair)) return null;
+      return { p: p, v: pair, slug: parts.slice(2).join("/") };
+    }
     if (!PROVIDERS[p]) return null;            // #overview, #guides: plain page anchors
     var v = "base", slug = "";
     if (parts[1] && VARIANTS[parts[1]]) { v = parts[1]; slug = parts.slice(2).join("/"); }
@@ -120,20 +138,27 @@
   /* opts: { scroll: go to the top of the guide, slug: go to a section,
              instant: jump rather than glide (used for the first load) } */
   function render(p, v, opts) {
-    if (!PROVIDERS[p]) return;
-    if (!VARIANTS[v]) v = "base";
+    var peering = p === "peering";
+    if (peering ? !Object.prototype.hasOwnProperty.call(PEERINGS, v) : !PROVIDERS[p]) return;
+    if (!peering && !VARIANTS[v]) v = "base";
     opts = opts || {};
     current = { p: p, v: v };
+    if (peering) lastPeering = v;
+    else lastVariant = v;
+    var info = guideInfo(p, v);
 
     tabs.forEach(function (t) { t.setAttribute("aria-selected", String(t.dataset.p === p)); });
-    variantBtns.forEach(function (b) { b.setAttribute("aria-selected", String(b.dataset.v === v)); });
-    guidesEl.style.setProperty("--accent", ACCENTS[p]);
+    variantBtns.forEach(function (b) { b.setAttribute("aria-selected", String(b.dataset.v === lastVariant)); });
+    document.getElementById("variants").hidden = peering;
+    document.getElementById("peering-controls").hidden = !peering;
+    document.getElementById("values-note").hidden = peering || !valueCount();
+    if (peering) { guidesEl.style.removeProperty("--accent"); syncPeering(v); }
+    else guidesEl.style.setProperty("--accent", ACCENTS[p]);
 
     var key = p + ":" + v;
-    if (cache[key]) { paint(cache[key], PROVIDERS[p].base, opts); return; }
+    if (cache[key]) { paint(cache[key], info.base, opts); return; }
 
-    docEl.innerHTML = '<p class="loading">Loading the ' + PROVIDERS[p].label + " &mdash; " +
-      VARIANTS[v].label + " guide&hellip;</p>";
+    docEl.innerHTML = '<p class="loading">Loading the ' + info.label + " guide&hellip;</p>";
     clearToc();
 
     if (location.protocol === "file:") {
@@ -147,18 +172,19 @@
       return;
     }
 
-    fetch(PROVIDERS[p].base + "/" + VARIANTS[v].file, { cache: "no-cache" })
+    fetch(info.base + "/" + info.file, { cache: "no-cache" })
       .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.text(); })
       .then(function (md) {
         var html = window.marked ? marked.parse(md) : md;
         cache[key] = html;
         // the reader may have moved on while this was loading
-        if (current.p === p && current.v === v) paint(html, PROVIDERS[p].base, opts);
+        if (current.p === p && current.v === v) paint(html, info.base, opts);
       })
       .catch(function (err) {
+        if (current.p !== p || current.v !== v) return;
         docEl.innerHTML =
           '<div class="notice"><strong>Could not load the guide.</strong> Fetching <code>' +
-          PROVIDERS[p].base + "/" + VARIANTS[v].file + "</code> failed (" +
+          info.base + "/" + info.file + "</code> failed (" +
           escapeHtml(String(err.message || err)) + "). Make sure the Markdown files sit next to this page.</div>";
       });
   }
@@ -170,7 +196,7 @@
     showDiagrams(docEl, base);
     initChecklists(docEl);        // before values are swapped in, so an item's key is its original text
     addSourceViewers(docEl);
-    applyValues(docEl);
+    if (current.p !== "peering") applyValues(docEl);
     highlight(docEl);
     markValues(docEl);
     addCopyButtons(docEl);
@@ -186,12 +212,16 @@
   function showDiagrams(root, base) {
     root.querySelectorAll("pre > code.language-mermaid").forEach(function (code) {
       var pre = code.parentNode, figure = document.createElement("figure");
-      var name = current.v === "edge" ? "public-edge" : "architecture";
+      var peer = current.p === "peering";
+      var name = peer ? current.v : current.v === "edge" ? "public-edge" : "architecture";
       figure.className = "diagram";
       ["light", "dark"].forEach(function (theme) {
         var img = document.createElement("img");
         img.className = "diagram-" + theme;
-        img.alt = diagramAlt(DIAGRAMS[current.p][current.v]);
+        img.alt = diagramAlt(peer
+          ? PEERINGS[current.v].label + ": private workloads connected by " + PEERINGS[current.v].tunnels +
+            " configured IKEv2 IPsec VPN tunnels with BGP, scoped application access and provider logging; encrypted public internet transport, not native peering"
+          : DIAGRAMS[current.p][current.v]);
         img.addEventListener("error", function () {
           if (figure.querySelector(".diagram-error")) return;
           var notice = document.createElement("p");
@@ -204,8 +234,61 @@
         personalizeDiagram(img);
         figure.appendChild(img);
       });
+      addDiagramDownload(figure, "perimeter-" + current.p + "-" + (peer ? current.v : current.v === "edge" ? "public-edge" : "private-baseline"),
+        peer ? guideInfo(current.p, current.v).label : PROVIDERS[current.p].label + " " + VARIANTS[current.v].label.toLowerCase());
       pre.replaceWith(figure);
     });
+  }
+
+  function addDiagramDownload(figure, filename, description) {
+    var actions = document.createElement("div"), status = document.createElement("p");
+    var button = document.createElement("button");
+    actions.className = "diagram-actions";
+    status.className = "diagram-download-status";
+    status.setAttribute("role", "status");
+    button.className = "tool-btn diagram-download";
+    button.type = "button";
+    button.textContent = "Download PNG";
+    button.setAttribute("aria-label", "Download " + description + " diagram as PNG");
+    button.addEventListener("click", function () {
+      status.textContent = "";
+      var theme = themeNow(), img = figure.querySelector("img.diagram-" + theme);
+      if (!img || (img.complete && (!img.naturalWidth || !img.naturalHeight))) {
+        status.textContent = "The diagram could not be loaded, so a PNG cannot be downloaded.";
+        return;
+      }
+      if (img.dataset.diagramUpdating) {
+        status.textContent = "The diagram is still updating. Please try again in a moment.";
+        return;
+      }
+      if (!img.complete) {
+        status.textContent = "The diagram is still loading. Please try again in a moment.";
+        return;
+      }
+      try {
+        var canvas = document.createElement("canvas");
+        canvas.width = img.naturalWidth * 2;
+        canvas.height = img.naturalHeight * 2;
+        var context = canvas.getContext("2d");
+        if (!context) throw new Error("Canvas is unavailable.");
+        context.drawImage(img, 0, 0, canvas.width, canvas.height);
+        var png = canvas.toDataURL("image/png");
+        if (png.indexOf("data:image/png;base64,") !== 0) throw new Error("PNG encoding failed.");
+        var link = document.createElement("a");
+        link.href = png;
+        link.download = filename + "-" + theme + ".png";
+        document.body.appendChild(link);
+        try { link.click(); } finally { link.remove(); }
+      } catch (error) {
+        console.error("Could not download diagram as PNG:", error);
+        status.textContent = "Could not create the PNG. Please try again.";
+      }
+    });
+    actions.appendChild(status);
+    actions.appendChild(button);
+    var caption = figure.querySelector("figcaption");
+    if (caption) figure.insertBefore(actions, caption);
+    else figure.appendChild(actions);
   }
 
   /* The diagrams tag the guide's example values (data-field). When the reader
@@ -248,6 +331,7 @@
     var o = layoutOptions() || {};
     if (o.systemName) text = "System: " + o.systemName + ". " + text;
     if (o.summary) text += ". Summary: " + o.summary;
+    if (current.p === "peering") return text;
     if (o.ubuntu === false) text = text.replace(/(a )?secure Ubuntu VM, /, "");
     else if (o.ubuntuName) text = text.replace("secure Ubuntu VM", "secure Ubuntu VM (" + o.ubuntuName + ")");
     if (o.workloads) text += ". Private workloads: " + o.workloads.join(", ");
@@ -258,7 +342,7 @@
   var renderer = null;
   function diagramSource(url) {
     var layout = layoutOptions();
-    var m = /^(?:\.\/)?((?:aws|azure|gcp)\/(?:architecture|public-edge))(-dark)?\.svg$/.exec(url);
+    var m = /^(?:\.\/)?((?:aws|azure|gcp)\/(?:architecture|public-edge)|peering\/(?:aws-azure|aws-gcp|azure-gcp))(-dark)?\.svg$/.exec(url);
     if (layout && m) {
       if (!renderer) {
         renderer = import(new URL("scripts/diagram-browser.js", document.baseURI).href);
@@ -281,9 +365,11 @@
     img.dataset.src = url;
     img.dataset.values = wanted;
     if (!Object.keys(values).length) {
+      delete img.dataset.diagramUpdating;
       if (img.getAttribute("src") !== url) img.src = url;
       return;
     }
+    img.dataset.diagramUpdating = "true";
     diagramSource(url).then(function (result) {
       if (img.dataset.values !== wanted) return;      // the values changed again meanwhile
       var doc = new DOMParser().parseFromString(result[0], "image/svg+xml"), changed = result[1];
@@ -315,7 +401,9 @@
       });
       img.src = "data:image/svg+xml;charset=utf-8," +
         encodeURIComponent(new XMLSerializer().serializeToString(doc.documentElement));
-    }).catch(function (error) { console.error("Could not personalize diagram:", error); });
+    }).catch(function (error) { console.error("Could not personalize diagram:", error); }).then(function () {
+      if (img.dataset.values === wanted) delete img.dataset.diagramUpdating;
+    });
   }
 
   function addHeadingIds(root) {
@@ -777,7 +865,7 @@
       var top = heads[i].getBoundingClientRect().top;
       if (top >= 0) { anchor = heads[i].id; offset = top; break; }
     }
-    paint(cache[key], PROVIDERS[current.p].base, {});
+    paint(cache[key], guideInfo(current.p, current.v).base, {});
     var el = anchor ? document.getElementById(anchor) : null;
     if (el) window.scrollBy({ top: el.getBoundingClientRect().top - offset, behavior: "instant" });
   }
@@ -786,7 +874,7 @@
     var count = valueCount();
     var badge = document.getElementById("values-badge"), note = document.getElementById("values-note");
     badge.hidden = !count; badge.textContent = count ? String(count) : "";
-    note.hidden = !count;
+    note.hidden = !count || current.p === "peering";
     document.getElementById("values-note-text").textContent = count
       ? (count === 1 ? "One of your values is active" : count + " of your values are active") + "; command changes are highlighted. System Name and Summary apply to diagrams only."
       : "";
@@ -1189,7 +1277,7 @@
   }
 
   /* ---- search ----
-     All six guides are small, so the index is built in the browser the first
+     The guides are small, so the index is built in the browser the first
      time search opens: each guide is rendered off-screen and cut into one
      entry per h2/h3 section. Every word of the query must appear in a section
      for it to match; matches in a heading rank highest. */
@@ -1200,7 +1288,7 @@
     var box = new DOMParser().parseFromString(html, "text/html").body;
     addHeadingIds(box);
     var h1 = box.querySelector("h1"), h2 = "", out = [];
-    var entry = { p: p, v: v, id: "", title: h1 ? h1.textContent.trim() : PROVIDERS[p].label, parent: "", text: "" };
+    var entry = { p: p, v: v, id: "", title: h1 ? h1.textContent.trim() : guideInfo(p, v).label, parent: "", text: "" };
     Array.prototype.forEach.call(box.children, function (el) {
       if (el.tagName === "H2" || el.tagName === "H3") {
         out.push(entry);
@@ -1222,16 +1310,18 @@
 
   function buildSearchIndex() {
     if (searchBuilding) return searchBuilding;
-    var jobs = [];
+    var jobs = [], guides = [];
     Object.keys(PROVIDERS).forEach(function (p) {
-      Object.keys(VARIANTS).forEach(function (v) {
-        var key = p + ":" + v;
-        var html = cache[key] ? Promise.resolve(cache[key])
-          : fetch(PROVIDERS[p].base + "/" + VARIANTS[v].file, { cache: "no-cache" })
-              .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.text(); })
-              .then(function (md) { return (cache[key] = marked.parse(md)); });   // also warms the guide cache
-        jobs.push(html.then(function (h) { return sectionsOf(p, v, h); }));
-      });
+      Object.keys(VARIANTS).forEach(function (v) { guides.push([p, v]); });
+    });
+    Object.keys(PEERINGS).forEach(function (v) { guides.push(["peering", v]); });
+    guides.forEach(function (guide) {
+      var p = guide[0], v = guide[1], info = guideInfo(p, v), key = p + ":" + v;
+      var html = cache[key] ? Promise.resolve(cache[key])
+        : fetch(info.base + "/" + info.file, { cache: "no-cache" })
+            .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.text(); })
+            .then(function (md) { return (cache[key] = marked.parse(md)); });
+      jobs.push(html.then(function (h) { return sectionsOf(p, v, h); }));
     });
     searchBuilding = Promise.all(jobs).then(function (lists) {
       searchIndex = Array.prototype.concat.apply([], lists);
@@ -1308,7 +1398,7 @@
         li.id = "search-hit-" + i; li.setAttribute("role", "option");
         a.href = hashFor(e.p, e.v, e.id);
         where.className = "where"; title.className = "title"; snip.className = "snip";
-        where.textContent = PROVIDERS[e.p].label + " \u00B7 " + VARIANTS[e.v].label + (e.parent ? " \u00B7 " + e.parent : "");
+        where.textContent = guideInfo(e.p, e.v).label + (e.parent ? " \u00B7 " + e.parent : "");
         where.style.setProperty("--dot", ACCENTS[e.p]);
         fillMarked(title, e.title, res.terms);
         fillMarked(snip, snippetOf(e, res.terms), res.terms);
@@ -1411,9 +1501,9 @@
     var el = document.getElementById("print-meta");
     if (!el || !current.p) return;
     var when = new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
-    el.textContent = "Perimeter · " + PROVIDERS[current.p].label + ", " + VARIANTS[current.v].label.toLowerCase() +
+    el.textContent = "Perimeter · " + guideInfo(current.p, current.v).label +
       " · " + location.href.replace(/^https?:\/\//, "") + " · printed " + when +
-      (Object.keys(values).length ? " · commands show your own values" : "");
+      (Object.keys(values).length ? current.p === "peering" ? " · diagram shows applicable reader values" : " · commands show your own values" : "");
   }
   function initPrint() {
     var btn = document.getElementById("print-guide");
@@ -1537,6 +1627,20 @@
     else location.hash = h;
   }
 
+  function syncPeering(pair) {
+    var a = document.getElementById("peering-a"), b = document.getElementById("peering-b");
+    var selected = [a.value, b.value];
+    if (PEERINGS[pair].providers.some(function (p) { return selected.indexOf(p) < 0; })) {
+      a.value = PEERINGS[pair].providers[0]; b.value = PEERINGS[pair].providers[1];
+    }
+    [a, b].forEach(function (select, i) {
+      Array.prototype.forEach.call(select.options, function (option) { option.disabled = option.value === (i ? a : b).value; });
+      document.getElementById(i ? "peering-b-logo" : "peering-a-logo").src = select.value + "/logo.svg";
+    });
+    document.getElementById("peering-status").textContent = PEERINGS[pair].label + ": " +
+      PEERINGS[pair].tunnels + " configured IPsec tunnels with BGP. Both workload networks remain private.";
+  }
+
   function init() {
     configureMarked();
     registerHcl();
@@ -1544,11 +1648,23 @@
     initPrint();
     initValues();
     initSearch();
+    addDiagramDownload(document.querySelector("#overview figure.diagram"), "perimeter-overview", "shared model");
     tabs.forEach(function (t) {
-      t.addEventListener("click", function () { go(t.dataset.p, current.v); });
+      t.addEventListener("click", function () { go(t.dataset.p, t.dataset.p === "peering" ? lastPeering : lastVariant); });
     });
     variantBtns.forEach(function (b) {
-      b.addEventListener("click", function () { go(current.p || "aws", b.dataset.v); });
+      b.addEventListener("click", function () { go(PROVIDERS[current.p] ? current.p : "aws", b.dataset.v); });
+    });
+    ["peering-a", "peering-b"].forEach(function (id) {
+      document.getElementById(id).addEventListener("change", function () {
+        var selected = [document.getElementById("peering-a").value, document.getElementById("peering-b").value];
+        var pair = Object.keys(PROVIDERS).filter(function (p) { return selected.indexOf(p) >= 0; }).join("-");
+        if (!Object.prototype.hasOwnProperty.call(PEERINGS, pair)) {
+          document.getElementById("peering-status").textContent = "Choose two different cloud providers.";
+          return;
+        }
+        go("peering", pair);
+      });
     });
     window.addEventListener("hashchange", onHashChange);
     // the narrow-screen drop-down closes on Escape or a tap outside it

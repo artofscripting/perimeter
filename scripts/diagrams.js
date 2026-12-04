@@ -186,6 +186,57 @@ const shared = {
 };
 if (150 + allowlistHeight(3, 3) > 452) throw new Error("Shared allowlist overflows");
 
+const peerClouds = {
+  aws: { label: "AWS", network: "AWS VPC", cidr: "10.0.0.0/16", subnet: "10.0.1.0/24",
+    gateway: "Virtual private gateway", asn: "64512", endpoints: "2 VPN connections · 4 outside IPs",
+    region: ["us-east-1", "awsRegion"], logs: "CloudWatch Logs", logLines: ["VPN tunnel logs", "VPC flow logs + CloudTrail", "Ubuntu logs stay in AWS"] },
+  azure: { label: "Azure", network: "Azure VNet", cidr: "10.20.0.0/16", subnet: "10.20.1.0/24",
+    gateway: "Active-active VPN Gateway", asn: "65515", endpoints: "2 Standard public IPs",
+    region: ["eastus", "azLocation"], logs: "Log Analytics", logLines: ["Gateway + tunnel diagnostics", "VNet flow logs + activity", "Ubuntu logs stay in Azure"] },
+  gcp: { label: "Google Cloud", network: "Google Cloud VPC", cidr: "10.40.0.0/16", subnet: "10.40.1.0/24",
+    gateway: "HA VPN + Cloud Router", asn: "64514", endpoints: "2 HA VPN public IPs",
+    region: ["us-central1", "gcpRegion"], logs: "Cloud Logging", logLines: ["VPN + firewall logs", "VPC flow logs + audit", "Ubuntu logs stay in Google Cloud"] }
+};
+
+function peering(left, right) {
+  const a = peerClouds[left], b = peerClouds[right], tunnels = left === "aws" ? 4 : 2;
+  return {
+    accent: "shared", width: 1200, height: 790, measureHeadings: true,
+    title: `${a.label} + ${b.label} · Encrypted network connection`, titleMax: 1120,
+    subtitle: "Cross-cloud Site-to-Site VPN · public internet underlay · private workloads · not native peering", subtitleMax: 1120,
+    allowLegend: "scoped workload access", privateLegend: "IPsec: encrypted internet transport",
+    legend: ["allow", "private", "nodirect"],
+    items: [
+      { type: "provider-logo", provider: left, x: 40, y: 110 },
+      { type: "provider-logo", provider: right, x: 1000, y: 110 },
+      { type: "node", x: 320, y: 110, w: 560, icon: "shield-check",
+        title: `${tunnels} configured IPsec tunnels · BGP on every tunnel`,
+        lines: ["Redundant gateway paths; no public workload IPs"] },
+      ...[[a, 40], [b, 700]].flatMap(([p, x]) => [
+        { type: "boundary", x, y: 206, w: 460, h: 514, label: `${p.network} · ${p.cidr}`, tone: "neutral" },
+        { type: "node", x: x + 24, y: 270, w: 412, icon: "lan-connect", tone: "accent",
+          title: p.gateway, lines: [`BGP ASN ${p.asn}`, p.endpoints, [["region "], p.region]] },
+        { type: "node", x: x + 24, y: 450, w: 412, icon: "server", title: "Private workloads",
+          lines: [`${p.subnet} · private IPs only`, "Remote app CIDR + required ports only", "Return path through the VPN gateway"] },
+        { type: "node", x: x + 24, y: 586, w: 412, icon: "text-box-search-outline", title: p.logs, lines: p.logLines },
+        { type: "edge", kind: "allow", points: [[x + 210, 450], [x + 210, 374]] },
+        { type: "edge", kind: "allow", points: [[x + 250, 374], [x + 250, 448]] },
+        { type: "edge", kind: "private", points: [[x + 230, 552], [x + 230, 584]] }
+      ]),
+      { type: "node", x: 510, y: 270, w: 180, icon: "shield-check", title: "IPsec VPN",
+        lines: ["IKEv2 encryption", `${tunnels} tunnels`, "BGP per tunnel"] },
+      { type: "node", x: 510, y: 450, w: 180, icon: "lan-connect", title: "Routing",
+        lines: ["Local ranges only", "No default route", "No transit mesh"] },
+      { type: "node", x: 510, y: 586, w: 180, icon: "server-network", title: "Private DNS",
+        lines: ["Private resolvers", "Suffix forwarding", "Scoped port 53"] },
+      { type: "edge", kind: "private", points: [[476, 308], [508, 308]] },
+      { type: "edge", kind: "private", points: [[508, 344], [478, 344]] },
+      { type: "edge", kind: "private", points: [[692, 308], [722, 308]] },
+      { type: "edge", kind: "private", points: [[724, 344], [692, 344]] }
+    ]
+  };
+}
+
 export const buildDiagrams = (o = {}) => [
   ["README.md", "architecture", shared],
   ["aws/README.md", "aws/architecture", baseline(clouds.aws, {
@@ -265,7 +316,9 @@ export const buildDiagrams = (o = {}) => [
     app: { title: "Cloud Run service", lines: ["internal + LB ingress only", "Direct VPC egress → snet-app", "no public run.app access"] },
     endpoints: { title: "Private access", lines: ["Private Service Connect", "Service Access peering", "Cloud DNS private zone"] },
     services: { title: "Google services", lines: ["Cloud SQL (private)", "Secret Manager", "VPC-SC guarded"] }
-  }, o)]
+  }, o)],
+  ...[["aws", "azure"], ["aws", "gcp"], ["azure", "gcp"]].map(([left, right]) =>
+    [`peering/${left}-${right}.md`, `peering/${left}-${right}`, peering(left, right)])
 ].map(([file, target, spec]) => {
   const title = o.systemName || spec.title, subtitle = o.summary || spec.subtitle;
   return [file, target, {

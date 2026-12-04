@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, unlink } from "node:fs/promises";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import puppeteer from "puppeteer";
 import { render } from "./diagram-kit.js";
@@ -14,25 +16,99 @@ import { buildDiagrams } from "./diagrams.js";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".md": "text/plain" };
 
+async function serveSite() {
+  const server = createServer(async (request, response) => {
+    const pathname = decodeURIComponent(new URL(request.url, "http://localhost").pathname);
+    const file = resolve(root, "." + (pathname === "/" ? "/index.html" : pathname));
+    if (!file.startsWith(root + sep)) {
+      response.writeHead(403);
+      response.end("Forbidden");
+      return;
+    }
+    try {
+      const body = await readFile(file);
+      response.writeHead(200, { "Content-Type": types[extname(file)] || "application/octet-stream" });
+      response.end(body);
+    } catch (error) {
+      response.writeHead(error.code === "ENOENT" ? 404 : 500);
+      response.end(error.code === "ENOENT" ? "Not found" : String(error));
+    }
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return server;
+}
+
+async function assertPngDownload(page, directory, figureSelector, filename) {
+  const file = join(directory, filename);
+  await page.click(`${figureSelector} .diagram-download`);
+  let png;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    try {
+      const candidate = await readFile(file);
+      if (candidate.length >= 24 && candidate.subarray(-12).equals(Buffer.from("0000000049454e44ae426082", "hex"))) {
+        png = candidate;
+        break;
+      }
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    await delay(50);
+  }
+  assert(png, `${filename}: download was not created`);
+  await unlink(file);
+  assert.deepEqual(png.subarray(0, 8), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), `${filename}: PNG signature`);
+  assert.equal(png.toString("ascii", 12, 16), "IHDR", `${filename}: PNG header`);
+  const raster = await page.evaluate(async (selector, base64) => {
+    const figure = document.querySelector(selector);
+    const visible = [...figure.querySelectorAll("img")].filter((image) => getComputedStyle(image).display !== "none");
+    if (visible.length !== 1) return { error: `expected one visible diagram, found ${visible.length}` };
+    const image = visible[0], saved = new Image();
+    saved.src = "data:image/png;base64," + base64;
+    await saved.decode();
+    const width = image.naturalWidth * 2, height = image.naturalHeight * 2;
+    if (saved.naturalWidth !== width || saved.naturalHeight !== height)
+      return { error: `expected ${width}x${height}, got ${saved.naturalWidth}x${saved.naturalHeight}` };
+    const pixels = (source) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = width; canvas.height = height;
+      const context = canvas.getContext("2d");
+      context.drawImage(source, 0, 0, width, height);
+      return context.getImageData(0, 0, width, height).data;
+    };
+    const expected = pixels(image), actual = pixels(saved);
+    for (let i = 0; i < expected.length; i++) {
+      if (expected[i] !== actual[i]) return { error: `pixel byte ${i}: expected ${expected[i]}, got ${actual[i]}` };
+    }
+    return { width, height };
+  }, figureSelector, png.toString("base64"));
+  assert(!raster.error, `${filename}: ${raster.error}`);
+  assert.equal(png.readUInt32BE(16), raster.width, `${filename}: PNG width`);
+  assert.equal(png.readUInt32BE(20), raster.height, `${filename}: PNG height`);
+  assert.equal(await page.$eval(`${figureSelector} .diagram-download-status`, (status) => status.textContent), "");
+  return createHash("sha256").update(png).digest("hex");
+}
+
 async function assertLogoFits(page, provider, label) {
   const problems = await page.evaluate((expected) => {
     const svg = document.querySelector('svg[role="img"]');
     const logos = [...svg.querySelectorAll("g.provider-logo")];
-    if (!expected) return logos.length ? ["unexpected logo on shared diagram"] : [];
-    if (logos.length !== 1) return [`expected one logo, found ${logos.length}`];
-    const logo = logos[0], problems = [];
-    if (logo.getAttribute("data-provider") !== expected) problems.push("wrong provider logo");
-    if (logo.getAttribute("aria-hidden") !== "true") problems.push("logo should be decorative");
-    if (!logo.querySelector("svg path, svg circle, svg rect")) problems.push("missing embedded logo artwork");
-    const badge = logo.querySelector(":scope > rect").getBoundingClientRect();
-    const canvas = svg.getBoundingClientRect();
-    if (badge.left < canvas.left || badge.right > canvas.right || badge.top < canvas.top || badge.bottom > canvas.bottom)
-      problems.push("logo is outside the diagram");
-    for (const element of svg.querySelectorAll("text, g.card, g.zone")) {
-      if (logo.contains(element)) continue;
-      const box = element.getBoundingClientRect();
-      if (box.width && box.height && badge.left < box.right && box.left < badge.right && badge.top < box.bottom && box.top < badge.bottom)
-        problems.push(`logo overlaps ${element.textContent.trim().slice(0, 60)}`);
+    const providers = Array.isArray(expected) ? expected : expected ? [expected] : [];
+    if (logos.length !== providers.length) return [`expected ${providers.length} logos, found ${logos.length}`];
+    const problems = [];
+    for (const [i, logo] of logos.entries()) {
+      if (logo.getAttribute("data-provider") !== providers[i]) problems.push("wrong provider logo");
+      if (logo.getAttribute("aria-hidden") !== "true") problems.push("logo should be decorative");
+      if (!logo.querySelector("svg path, svg circle, svg rect")) problems.push("missing embedded logo artwork");
+      const badge = logo.querySelector(":scope > rect").getBoundingClientRect();
+      const canvas = svg.getBoundingClientRect();
+      if (badge.left < canvas.left || badge.right > canvas.right || badge.top < canvas.top || badge.bottom > canvas.bottom)
+        problems.push("logo is outside the diagram");
+      for (const element of svg.querySelectorAll("text, g.card, g.zone")) {
+        if (logo.contains(element)) continue;
+        const box = element.getBoundingClientRect();
+        if (box.width && box.height && badge.left < box.right && box.left < badge.right && badge.top < box.bottom && box.top < badge.bottom)
+          problems.push(`logo overlaps ${element.textContent.trim().slice(0, 60)}`);
+      }
     }
     return problems;
   }, provider);
@@ -40,31 +116,26 @@ async function assertLogoFits(page, provider, label) {
 }
 
 test("generated diagrams match their Mermaid sources", async () => {
-  const specs = new Map(buildDiagrams().map(([, target, spec]) => [target, spec]));
-  for (const provider of ["", "aws", "azure", "gcp"]) {
-    if (provider) {
-      const sourceLogo = (await readFile(join(root, provider, "logo.svg"), "utf8"))
-        .replaceAll("\r\n", "\n").trim().replace(/^[ \t]*<style\b[^>]*>[\s\S]*?<\/style>[ \t]*\n?/gm, "");
-      assert.equal(logos[provider], sourceLogo, `${provider} browser logo needs regeneration`);
-    }
-    for (const target of provider ? ["architecture", "public-edge"] : ["architecture"]) {
-      const source = target === "public-edge" ? "public-edge.md" : "README.md";
-      const markdown = await readFile(join(root, provider, source), "utf8");
+  for (const provider of ["aws", "azure", "gcp"]) {
+    const sourceLogo = (await readFile(join(root, provider, "logo.svg"), "utf8"))
+      .replaceAll("\r\n", "\n").trim().replace(/^[ \t]*<style\b[^>]*>[\s\S]*?<\/style>[ \t]*\n?/gm, "");
+    assert.equal(logos[provider], sourceLogo, `${provider} browser logo needs regeneration`);
+  }
+  for (const [source, target, spec] of buildDiagrams()) {
+      const markdown = await readFile(join(root, source), "utf8");
       const blocks = [...markdown.matchAll(/^```mermaid\s*\r?\n([\s\S]*?)^```\s*$/gm)];
-      assert.equal(blocks.length, 1, `${provider} ${source}`);
+      assert.equal(blocks.length, 1, source);
       const hash = createHash("sha256").update(blocks[0][1].replaceAll("\r\n", "\n")).digest("hex");
       for (const suffix of ["", "-dark"]) {
-        const svg = await readFile(join(root, provider, `${target}${suffix}.svg`), "utf8");
-        assert(svg.includes(`mermaid-sha256=${hash}`), `${provider} ${target}${suffix} needs regeneration`);
+        const svg = await readFile(join(root, `${target}${suffix}.svg`), "utf8");
+        assert(svg.includes(`mermaid-sha256=${hash}`), `${target}${suffix} needs regeneration`);
         assert(svg.includes("<text"), "Diagrams must have native SVG labels");
         assert(!svg.includes("<foreignObject"), "Image diagrams must not depend on HTML labels");
         assert(!svg.includes("<image") && !svg.includes("<style"), "Diagram artwork must be self-contained");
-        const name = provider ? `${provider}/${target}` : target;
         const theme = suffix ? "dark" : "light";
-        const expected = `<!-- Generated by npm run diagrams; mermaid-sha256=${hash} -->\n${render(specs.get(name), theme, icons, logos)}`;
-        assert.equal(svg.replaceAll("\r\n", "\n"), expected, `${name}${suffix} needs regeneration`);
+        const expected = `<!-- Generated by npm run diagrams; mermaid-sha256=${hash} -->\n${render(spec, theme, icons, logos)}`;
+        assert.equal(svg.replaceAll("\r\n", "\n"), expected, `${target}${suffix} needs regeneration`);
       }
-    }
   }
 });
 
@@ -72,10 +143,9 @@ test("diagram labels stay inside their cards and the canvas", { timeout: 60000 }
   const browser = await puppeteer.launch({ headless: true });
   try {
     const page = await browser.newPage();
-    for (const provider of ["", "aws", "azure", "gcp"]) {
-      for (const target of provider ? ["architecture", "public-edge"] : ["architecture"]) {
+    for (const [, target, spec] of buildDiagrams()) {
         for (const suffix of ["", "-dark"]) {
-          const name = join(provider, `${target}${suffix}.svg`);
+          const name = `${target}${suffix}.svg`;
           const source = await readFile(join(root, name), "utf8");
           const xmlError = await page.evaluate((markup) =>
             new DOMParser().parseFromString(markup, "image/svg+xml").querySelector("parsererror")?.textContent || "", source);
@@ -103,9 +173,8 @@ test("diagram labels stay inside their cards and the canvas", { timeout: 60000 }
             return bad;
           });
           assert.deepEqual(problems, [], `${name}: labels overflow`);
-          await assertLogoFits(page, provider, name);
+          await assertLogoFits(page, spec.providerLogo || spec.items.filter((item) => item.type === "provider-logo").map((item) => item.provider), name);
         }
-      }
     }
     // The site redraws the diagrams for the reader's options; with app.js's
     // squeeze applied, those must fit just the same.
@@ -152,15 +221,17 @@ test("diagram labels stay inside their cards and the canvas", { timeout: 60000 }
             return { bad, text: svg.textContent };
           });
           assert.deepEqual(problems.bad, [], `${label}: labels overflow`);
-          await assertLogoFits(page, target.split("/")[0], label);
-          assert.equal(problems.text.includes("Ubuntu 24.04"), options.ubuntu !== false, `${label}: Ubuntu VM shown only when included`);
-          for (const name of (options.workloads ?? []).slice(0, 3)) assert(problems.text.includes(name), `${label}: shows ${name}`);
-          if (options.workloads?.length > 4) assert(problems.text.includes(`+${options.workloads.length - 3} more`), `${label}: counts the rest`);
-          for (const name of (options.services ?? []).slice(0, 3)) assert(problems.text.includes(name), `${label}: shows ${name}`);
-          if (options.services?.length > 4) assert(problems.text.includes(`+${options.services.length - 3} more`), `${label}: counts the other services`);
+          await assertLogoFits(page, spec.providerLogo || spec.items.filter((item) => item.type === "provider-logo").map((item) => item.provider), label);
+          if (!target.startsWith("peering/")) {
+            assert.equal(problems.text.includes("Ubuntu 24.04"), options.ubuntu !== false, `${label}: Ubuntu VM shown only when included`);
+            for (const name of (options.workloads ?? []).slice(0, 3)) assert(problems.text.includes(name), `${label}: shows ${name}`);
+            if (options.workloads?.length > 4) assert(problems.text.includes(`+${options.workloads.length - 3} more`), `${label}: counts the rest`);
+            for (const name of (options.services ?? []).slice(0, 3)) assert(problems.text.includes(name), `${label}: shows ${name}`);
+            if (options.services?.length > 4) assert(problems.text.includes(`+${options.services.length - 3} more`), `${label}: counts the other services`);
+            if (options.ubuntuName && options.ubuntu !== false) assert(problems.text.includes(options.ubuntuName), label);
+          }
           if (options.systemName) assert(problems.text.includes(options.systemName), `${label}: replaces the system title`);
           if (options.summary) assert(problems.text.includes(options.summary), `${label}: replaces the diagram summary`);
-          if (options.ubuntuName && options.ubuntu !== false) assert(problems.text.includes(options.ubuntuName), label);
           if (target.endsWith("public-edge") && options.idp) assert(problems.text.includes(options.idp), `${label}: names the IdP`);
         }
       }
@@ -170,35 +241,17 @@ test("diagram labels stay inside their cards and the canvas", { timeout: 60000 }
   }
 });
 
-test("site diagrams preserve themes, print, mobile, values, search and error fallback", { timeout: 120000 }, async () => {
-  const server = createServer(async (request, response) => {
-    const pathname = decodeURIComponent(new URL(request.url, "http://localhost").pathname);
-    const file = resolve(root, "." + (pathname === "/" ? "/index.html" : pathname));
-    if (!file.startsWith(root + sep)) {
-      response.writeHead(403);
-      response.end("Forbidden");
-      return;
-    }
-    try {
-      const body = await readFile(file);
-      response.writeHead(200, { "Content-Type": types[extname(file)] || "application/octet-stream" });
-      response.end(body);
-    } catch (error) {
-      if (error.code !== "ENOENT") {
-        response.writeHead(500);
-        response.end(String(error));
-        return;
-      }
-      response.writeHead(404);
-      response.end("Not found");
-    }
-  });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+test("site diagrams preserve themes, PNG downloads, print, mobile, values, search and error fallback", { timeout: 180000 }, async () => {
+  const downloads = await mkdtemp(join(tmpdir(), "perimeter-png-test-"));
+  const server = await serveSite();
   const base = `http://127.0.0.1:${server.address().port}/`;
   let browser;
   try {
     browser = await puppeteer.launch({ headless: true });
     const page = await browser.newPage();
+    const downloadSession = await page.target().createCDPSession();
+    await downloadSession.send("Page.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
+    const defaultPngs = new Map();
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.evaluateOnNewDocument(() => {
@@ -225,23 +278,44 @@ test("site diagrams preserve themes, print, mobile, values, search and error fal
             display: getComputedStyle(image).display,
             alt: image.alt
           })),
+          buttons: [...document.querySelectorAll("figure.diagram .diagram-download")].map((button) => ({
+            label: button.getAttribute("aria-label"), text: button.textContent, type: button.type
+          })),
+          overviewCaptionLast: document.querySelector("#overview figure.diagram").lastElementChild.tagName === "FIGCAPTION",
           source: !!document.querySelector("#doc .language-mermaid"),
           toc: document.querySelectorAll("#toc a").length,
           csp: window.cspErrors
         }));
         assert.equal(info.images.length, 4, route);
         assert(info.images.every((image) => image.loaded && image.alt), route);
+        assert.deepEqual(info.buttons, [
+          { label: "Download shared model diagram as PNG", text: "Download PNG", type: "button" },
+          { label: `Download ${{ aws: "AWS", azure: "Azure", gcp: "Google Cloud" }[provider]} ${variant === "edge" ? "public edge app" : "private baseline"} diagram as PNG`, text: "Download PNG", type: "button" }
+        ], route);
+        assert(info.overviewCaptionLast, "overview figcaption remains the final child");
         assert(!info.source, route);
         assert(info.toc > 5, route);
         assert.deepEqual(info.csp, [], route);
         assert.equal(info.images[2].display, "block");
         assert.equal(info.images[3].display, "none");
+        const filename = `perimeter-${provider}-${variant === "edge" ? "public-edge" : "private-baseline"}`;
+        defaultPngs.set(`${filename}-light`, await assertPngDownload(page, downloads, "#doc figure.diagram", `${filename}-light.png`));
+        if (provider === "aws" && variant === "base") {
+          defaultPngs.set("perimeter-overview-light", await assertPngDownload(page, downloads, "#overview figure.diagram", "perimeter-overview-light.png"));
+        }
         await page.click("#theme-toggle");
         assert.equal(await page.$eval("#doc .diagram-dark", (image) => getComputedStyle(image).display), "block");
+        defaultPngs.set(`${filename}-dark`, await assertPngDownload(page, downloads, "#doc figure.diagram", `${filename}-dark.png`));
+        assert.notEqual(defaultPngs.get(`${filename}-light`), defaultPngs.get(`${filename}-dark`), `${route}: theme changes the PNG`);
+        if (provider === "aws" && variant === "base") {
+          defaultPngs.set("perimeter-overview-dark", await assertPngDownload(page, downloads, "#overview figure.diagram", "perimeter-overview-dark.png"));
+          assert.notEqual(defaultPngs.get("perimeter-overview-light"), defaultPngs.get("perimeter-overview-dark"), "overview: theme changes the PNG");
+        }
         await page.emulateMediaType("print");
         assert.equal(await page.$eval("#doc .diagram-light", (image) => getComputedStyle(image).display), "block");
         assert.equal(await page.$eval("#doc .diagram-dark", (image) => getComputedStyle(image).display), "none");
         assert.equal(await page.$eval("#doc .diagram-light", (image) => getComputedStyle(image).minWidth), "0px");
+        assert.equal(await page.$eval("#doc .diagram-actions", (actions) => getComputedStyle(actions).display), "none");
         await page.emulateMediaType("screen");
         await page.click("#theme-toggle");
         for (const width of [320, 390]) {
@@ -256,8 +330,16 @@ test("site diagrams preserve themes, print, mobile, values, search and error fal
             }).slice(0, 8).map((element) => ({ tag: element.tagName, class: String(element.className), width: element.getBoundingClientRect().width }))
           }));
           assert(layout.scrollWidth <= layout.width, `${route} overflows at ${width}px: ${JSON.stringify(layout)}`);
+          const control = await page.$eval("#doc figure.diagram", (figure) => {
+            figure.scrollLeft = figure.scrollWidth;
+            const frame = figure.getBoundingClientRect(), button = figure.querySelector(".diagram-download").getBoundingClientRect();
+            return { left: button.left, right: button.right, frameLeft: frame.left, frameRight: frame.right, scroll: figure.scrollLeft };
+          });
+          assert(control.scroll > 0 && control.left >= control.frameLeft && control.right <= control.frameRight,
+            `${route}: PNG button remains visible after horizontal scrolling at ${width}px: ${JSON.stringify(control)}`);
         }
         await page.setViewport({ width: 1280, height: 900 });
+        assert.deepEqual(await page.evaluate(() => window.cspErrors), [], `${route}: PNG downloads respect CSP`);
       }
     }
     await page.evaluate(() => localStorage.setItem("perimeter.values.v1", JSON.stringify({ cidr1: "203.0.113.0/25" })));
@@ -291,6 +373,14 @@ test("site diagrams preserve themes, print, mobile, values, search and error fal
         for (const value of inGuide ? expected : [mine.cidr1, mine.cidr2]) assert(fit.text.includes(value), `${route} diagram shows ${value}`);
       }
       assert.deepEqual(await page.evaluate(() => window.cspErrors), [], route);
+      if (route === "#aws") {
+        const light = await assertPngDownload(page, downloads, "#overview figure.diagram", "perimeter-overview-light.png");
+        assert.notEqual(light, defaultPngs.get("perimeter-overview-light"), "overview PNG includes personalized networks");
+        await page.click("#theme-toggle");
+        const dark = await assertPngDownload(page, downloads, "#overview figure.diagram", "perimeter-overview-dark.png");
+        assert.notEqual(dark, defaultPngs.get("perimeter-overview-dark"), "dark overview PNG includes personalized networks");
+        await page.click("#theme-toggle");
+      }
     }
     await page.evaluate(() => localStorage.setItem("perimeter.values.v1", JSON.stringify({ cidrs: ["10.1.0.0/16", "10.2.0.0/16", "10.3.0.0/16", "10.4.0.0/16", "10.5.0.0/16"] })));
     await page.goto(base + "#gcp", { waitUntil: "networkidle0" });
@@ -349,6 +439,15 @@ test("site diagrams preserve themes, print, mobile, values, search and error fal
 
     await page.evaluate(() => localStorage.setItem("perimeter.values.v1", JSON.stringify({ systemName: "Northstar production platform", summary: "Private services for secure application delivery.", idp: "entra", ubuntu: false, workloads: ["Payroll API", "Billing worker"], services: ["Orders database", "App secrets"] })));
     const docDiagrams = () => page.waitForFunction(() => [...document.querySelectorAll("#doc figure.diagram img")].every((image) => image.src.startsWith("data:") && image.complete));
+    const assertPersonalPngs = async (provider, variant) => {
+      const filename = `perimeter-${provider}-${variant === "edge" ? "public-edge" : "private-baseline"}`;
+      const light = await assertPngDownload(page, downloads, "#doc figure.diagram", `${filename}-light.png`);
+      assert.notEqual(light, defaultPngs.get(`${filename}-light`), `${filename}: PNG includes personalized values`);
+      await page.click("#theme-toggle");
+      const dark = await assertPngDownload(page, downloads, "#doc figure.diagram", `${filename}-dark.png`);
+      assert.notEqual(dark, defaultPngs.get(`${filename}-dark`), `${filename}: dark PNG includes personalized values`);
+      await page.click("#theme-toggle");
+    };
     for (const provider of ["aws", "azure", "gcp"]) {
       await page.goto(base + `#${provider}`, { waitUntil: "networkidle0" });
       await page.reload({ waitUntil: "networkidle0" });
@@ -358,6 +457,7 @@ test("site diagrams preserve themes, print, mobile, values, search and error fal
         assert(svg.includes(`class="provider-logo" data-provider="${provider}"`), `${provider} personalized baseline keeps its logo`);
         assert(svg.includes("Northstar production platform"), `${provider} personalized baseline keeps the custom title`);
       }
+      await assertPersonalPngs(provider, "base");
     }
     for (const [route, issuer] of [
       ["#aws/edge", '"AuthorizationEndpoint": "https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/authorize"'],
@@ -381,6 +481,7 @@ test("site diagrams preserve themes, print, mobile, values, search and error fal
         assert(svg.includes("Northstar production platform") && svg.includes("Private services for secure application delivery."), `${route} diagram shows the system name and summary`);
         assert(alt.includes("System: Northstar production platform") && alt.includes("Summary: Private services for secure application delivery."), `${route} alt text describes the custom heading`);
       }
+      await assertPersonalPngs(route.slice(1).split("/")[0], "edge");
       assert.deepEqual(await page.evaluate(() => window.cspErrors), [], route);
     }
     await page.click("#values-open");
@@ -445,18 +546,240 @@ test("site diagrams preserve themes, print, mobile, values, search and error fal
     assert.deepEqual(errors, []);
     await page.close();
 
+    const pending = await browser.newPage();
+    const pendingSession = await pending.target().createCDPSession();
+    await pendingSession.send("Page.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
+    await pending.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "light" }]);
+    await pending.evaluateOnNewDocument(() => {
+      localStorage.setItem("perimeter.values.v1", JSON.stringify({ cidr1: "203.0.113.0/25" }));
+      const fetchOriginal = window.fetch;
+      window.releaseDiagram = [];
+      window.fetch = function (url, options) {
+        if (url === "aws/architecture.svg") {
+          return new Promise((resolve) => window.releaseDiagram.push(() => resolve(fetchOriginal(url, options))));
+        }
+        return fetchOriginal(url, options);
+      };
+    });
+    await pending.goto(base + "#aws", { waitUntil: "networkidle0" });
+    await pending.waitForFunction(() => window.releaseDiagram.length > 0 && document.querySelector("#doc .diagram-light")?.dataset.diagramUpdating);
+    await pending.click("#doc figure.diagram .diagram-download");
+    assert.match(await pending.$eval("#doc .diagram-download-status", (status) => status.textContent), /still updating/);
+    await assert.rejects(readFile(join(downloads, "perimeter-aws-private-baseline-light.png")), { code: "ENOENT" });
+    await pending.evaluate(() => window.releaseDiagram.forEach((release) => release()));
+    await pending.waitForFunction(() => {
+      const image = document.querySelector("#doc .diagram-light");
+      return image.src.startsWith("data:") && image.complete && !image.dataset.diagramUpdating;
+    });
+    await assertPngDownload(pending, downloads, "#doc figure.diagram", "perimeter-aws-private-baseline-light.png");
+    await pending.evaluate(() => { localStorage.removeItem("perimeter.values.v1"); localStorage.removeItem("perimeter.theme"); });
+    await pending.close();
+
+    const failedCanvas = await browser.newPage();
+    const failedSession = await failedCanvas.target().createCDPSession();
+    await failedSession.send("Page.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
+    await failedCanvas.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "light" }]);
+    const consoleErrors = [];
+    failedCanvas.on("console", (message) => { if (message.type() === "error") consoleErrors.push(message.text()); });
+    await failedCanvas.goto(base + "#aws", { waitUntil: "networkidle0" });
+    await failedCanvas.waitForFunction(() => document.querySelector("#doc .diagram-light")?.naturalWidth > 0);
+    await failedCanvas.evaluate(() => {
+      const original = HTMLCanvasElement.prototype.toDataURL;
+      window.restorePngEncoder = () => { HTMLCanvasElement.prototype.toDataURL = original; };
+      HTMLCanvasElement.prototype.toDataURL = () => { throw new Error("Injected PNG encoder failure"); };
+    });
+    await failedCanvas.click("#doc figure.diagram .diagram-download");
+    assert.match(await failedCanvas.$eval("#doc .diagram-download-status", (status) => status.textContent), /Could not create the PNG/);
+    assert(consoleErrors.some((message) => message.includes("Could not download diagram as PNG")), "PNG errors are logged");
+    await failedCanvas.evaluate(() => window.restorePngEncoder());
+    await assertPngDownload(failedCanvas, downloads, "#doc figure.diagram", "perimeter-aws-private-baseline-light.png");
+    await failedCanvas.close();
+
     for (const name of ["architecture.svg", "architecture-dark.svg"]) {
       const failed = await browser.newPage();
+      await failed.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "light" }]);
       await failed.setRequestInterception(true);
       failed.on("request", (request) => request.url().endsWith(`/aws/${name}`) ? request.abort() : request.continue());
       await failed.goto(base + "#aws", { waitUntil: "networkidle0" });
       await failed.waitForSelector(".diagram-error");
       assert(await failed.$eval("#doc .language-mermaid", (code) => code.textContent.startsWith("flowchart TB")));
+      if (name.includes("-dark")) await failed.click("#theme-toggle");
+      await failed.click("#doc figure.diagram .diagram-download");
+      assert.match(await failed.$eval("#doc .diagram-download-status", (status) => status.textContent), /could not be loaded/);
       await failed.close();
     }
   } finally {
     if (browser) await browser.close();
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
+    await rm(downloads, { recursive: true, force: true });
+  }
+});
+
+test("peering selects every cloud pair with deep links, values, PNGs, search and fallbacks", { timeout: 120000 }, async () => {
+  const server = await serveSite();
+  const downloads = await mkdtemp(join(tmpdir(), "perimeter-peering-test-"));
+  const base = `http://127.0.0.1:${server.address().port}/`;
+  let browser;
+  try {
+    browser = await puppeteer.launch({ headless: true });
+    const page = await browser.newPage(), errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.evaluateOnNewDocument(() => {
+      window.cspErrors = [];
+      document.addEventListener("securitypolicyviolation", (event) => window.cspErrors.push(event.violatedDirective));
+    });
+    await page.emulateMediaFeatures([
+      { name: "prefers-color-scheme", value: "light" },
+      { name: "prefers-reduced-motion", value: "reduce" }
+    ]);
+    await page.setViewport({ width: 1280, height: 900 });
+    const session = await page.target().createCDPSession();
+    await session.send("Page.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
+    const settled = (pair) => page.waitForFunction((pair) => {
+      const images = [...document.querySelectorAll("#doc figure.diagram img")];
+      return images.length === 2 && images.every((image) =>
+        image.dataset.src.startsWith(`peering/${pair}`) && image.complete && image.naturalWidth > 0 && !image.dataset.diagramUpdating);
+    }, {}, pair);
+    await page.goto(base + "#gcp/edge", { waitUntil: "networkidle0" });
+    await page.waitForSelector("#doc figure.diagram");
+    assert.equal(await page.$eval('.tab[data-p="gcp"]', (button) => button.nextElementSibling.id), "peering-tab");
+    await page.click("#peering-tab");
+    await settled("aws-azure");
+    assert.equal(await page.$eval("#peering-tab", (button) => button.getAttribute("aria-selected")), "true");
+    assert(await page.$eval("#variants", (variants) => variants.hidden));
+    assert.equal(await page.$eval("#peering-controls", (controls) => controls.hidden), false);
+    assert.deepEqual(await page.$$eval("#peering-a option", (options) => options.map((option) => option.value)), ["aws", "azure", "gcp"]);
+    assert(await page.$eval('#peering-a option[value="azure"]', (option) => option.disabled));
+    assert(await page.$eval('#peering-b option[value="aws"]', (option) => option.disabled));
+
+    await page.select("#peering-b", "gcp");
+    await settled("aws-gcp");
+    assert.equal(await page.evaluate(() => location.hash), "#peering/aws-gcp");
+    await page.select("#peering-a", "azure");
+    await settled("azure-gcp");
+    await page.goBack();
+    await settled("aws-gcp");
+    assert.deepEqual(await page.$$eval(".peering-choice select", (selects) => selects.map((select) => select.value).sort()), ["aws", "gcp"]);
+    await page.goForward();
+    await settled("azure-gcp");
+    await page.select("#peering-b", "aws");
+    await settled("aws-azure");
+    assert.deepEqual(await page.$$eval(".peering-choice select", (selects) => selects.map((select) => select.value)), ["azure", "aws"]);
+    await page.click('.tab[data-p="gcp"]');
+    await page.waitForFunction(() => location.hash === "#gcp/edge" && !!document.querySelector('#doc img[src="gcp/public-edge.svg"]'));
+    assert.equal(await page.$eval("#variants", (variants) => variants.hidden), false);
+    await page.click("#peering-tab");
+    await settled("aws-azure");
+
+    const pairs = ["aws-azure", "aws-gcp", "azure-gcp"], defaults = new Map();
+    for (const pair of pairs) {
+      await page.goto(base + "#peering/" + pair, { waitUntil: "networkidle0" });
+      await settled(pair);
+      assert.deepEqual(await page.$$eval(".peering-choice select", (selects) => selects.map((select) => select.value).sort()), pair.split("-").sort());
+      assert(await page.$eval("#doc", (doc) => /not native|not.*native/s.test(doc.textContent)));
+      assert(await page.$eval("#doc", (doc) => doc.textContent.includes("10.0.0.0/16") && /overlap/.test(doc.textContent)));
+      assert.equal(await page.$$eval("#doc .tasks input", (boxes) => boxes.length), 6);
+      const status = await page.$eval("#peering-status", (status) => status.textContent);
+      assert(status.includes(`${pair.startsWith("aws") ? 4 : 2} configured IPsec tunnels`));
+      for (const theme of ["light", "dark"]) {
+        if (theme === "dark") await page.click("#theme-toggle");
+        const key = `perimeter-peering-${pair}-${theme}`;
+        defaults.set(key, await assertPngDownload(page, downloads, "#doc figure.diagram", `${key}.png`));
+      }
+      await page.emulateMediaType("print");
+      assert.equal(await page.$eval("#peering-controls", (controls) => getComputedStyle(controls).display), "none");
+      assert.equal(await page.$eval("#doc .diagram-actions", (actions) => getComputedStyle(actions).display), "none");
+      assert.equal(await page.$eval("#doc .diagram-light", (image) => getComputedStyle(image).display), "block");
+      assert(await page.$eval("#print-meta", (meta) => meta.textContent.includes("peering")));
+      await page.emulateMediaType("screen");
+      await page.click("#theme-toggle");
+      for (const width of [320, 390]) {
+        await page.setViewport({ width, height: 900 });
+        await page.evaluate(() => new Promise(requestAnimationFrame));
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${pair} fits ${width}px`);
+        const controls = await page.$$eval(".peering-choice select", (selects) => selects.map((select) => {
+          const box = select.getBoundingClientRect();
+          return box.left >= 0 && box.right <= innerWidth;
+        }));
+        assert(controls.every(Boolean), `${pair}: selectors fit ${width}px`);
+      }
+      await page.setViewport({ width: 1280, height: 900 });
+      assert.deepEqual(await page.evaluate(() => window.cspErrors), [], pair);
+    }
+
+    await page.goto(base + "#peering/azure-gcp/6-enable-logs-and-verify", { waitUntil: "networkidle0" });
+    await page.reload({ waitUntil: "networkidle0" });
+    await settled("azure-gcp");
+    await page.waitForFunction(() => document.activeElement.id === "6-enable-logs-and-verify");
+    assert.equal(await page.$eval('#toc a[data-id="6-enable-logs-and-verify"]', (a) => a.getAttribute("href")),
+      "#peering/azure-gcp/6-enable-logs-and-verify");
+
+    await page.evaluate(() => localStorage.setItem("perimeter.values.v1", JSON.stringify({
+      systemName: "Intercloud backbone", summary: "Private API connectivity.", awsRegion: "ap-southeast-2",
+      azLocation: "australiaeast", gcpRegion: "australia-southeast1", cidrs: ["10.222.0.0/16"],
+      ubuntu: false, workloads: ["Do not insert this workload"], services: ["Do not replace VPN services"]
+    })));
+    for (const pair of pairs) {
+      await page.goto(base + "#peering/" + pair, { waitUntil: "networkidle0" });
+      await page.reload({ waitUntil: "networkidle0" });
+      await settled(pair);
+      const images = await page.$$eval("#doc figure.diagram img", (images) => images.map((image) => [image.alt, decodeURIComponent(image.src.split(",")[1])]));
+      for (const [alt, svg] of images) {
+        assert(svg.includes("Intercloud backbone") && svg.includes("Private API connectivity."), pair);
+        assert(alt.includes("Intercloud backbone") && !alt.includes("Do not insert"), pair);
+        assert(!svg.includes("Do not insert") && !svg.includes("Do not replace") && !svg.includes("10.222.0.0/16"), pair);
+        for (const provider of pair.split("-")) assert(svg.includes(`class="provider-logo" data-provider="${provider}"`), pair);
+        if (pair.includes("aws")) assert(svg.includes("ap-southeast-2"), pair);
+        if (pair.includes("azure")) assert(svg.includes("australiaeast"), pair);
+        if (pair.includes("gcp")) assert(svg.includes("australia-southeast1"), pair);
+      }
+      assert(await page.$eval("#doc", (doc) => !doc.textContent.includes("10.222.0.0/16")), "peering address plan is not overwritten by admin allowlists");
+      for (const theme of ["light", "dark"]) {
+        if (theme === "dark") await page.click("#theme-toggle");
+        const key = `perimeter-peering-${pair}-${theme}`;
+        const hash = await assertPngDownload(page, downloads, "#doc figure.diagram", `${key}.png`);
+        assert.notEqual(hash, defaults.get(key), `${key}: PNG contains the updated diagram`);
+      }
+      await page.click("#theme-toggle");
+      assert.deepEqual(await page.evaluate(() => window.cspErrors), [], pair);
+    }
+    await page.click("#values-open");
+    await page.click("#val-systemName", { clickCount: 3 });
+    await page.type("#val-systemName", "Updated peering");
+    await page.click('#values-form button[type="submit"]');
+    await settled("azure-gcp");
+    assert(await page.$eval("#doc .diagram-light", (image) => decodeURIComponent(image.src).includes("Updated peering")));
+    await page.click("#search-open");
+    await page.type("#search-input", "APIPA");
+    await page.waitForSelector('#search-results a[href^="#peering/"]');
+    await page.click('#search-results a[href^="#peering/"]');
+    await page.waitForFunction(() => location.hash.startsWith("#peering/") && !document.getElementById("search-dialog").open);
+    await settled(await page.evaluate(() => location.hash.split("/")[1]));
+    assert.deepEqual(errors, []);
+    assert.deepEqual(await page.evaluate(() => window.cspErrors), []);
+    await page.evaluate(() => { localStorage.removeItem("perimeter.values.v1"); localStorage.removeItem("perimeter.theme"); });
+    await page.close();
+
+    const failed = await browser.newPage();
+    await failed.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "light" }]);
+    await failed.setRequestInterception(true);
+    failed.on("request", (request) => /\/peering\/aws-gcp(?:-dark)?\.svg$|\/peering\/aws-azure\.md$/.test(request.url())
+      ? request.abort() : request.continue());
+    await failed.goto(base + "#peering/aws-gcp", { waitUntil: "networkidle0" });
+    await failed.waitForSelector("#doc .diagram-error");
+    assert(await failed.$eval("#doc .language-mermaid", (code) => code.textContent.includes("HA VPN + Cloud Router")));
+    await failed.click("#doc .diagram-download");
+    assert.match(await failed.$eval("#doc .diagram-download-status", (status) => status.textContent), /could not be loaded/);
+    await failed.goto(base + "#peering/aws-azure", { waitUntil: "networkidle0" });
+    await failed.waitForFunction(() => document.querySelector("#doc .notice")?.textContent.includes("peering/aws-azure.md"));
+    await failed.click('.tab[data-p="azure"]');
+    await failed.waitForFunction(() => document.querySelector("#doc h1")?.textContent.startsWith("Azure"));
+    await failed.close();
+  } finally {
+    if (browser) await browser.close();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    await rm(downloads, { recursive: true, force: true });
   }
 });
