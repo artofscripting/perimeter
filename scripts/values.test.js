@@ -93,3 +93,46 @@ test("a cloud's network range moves its own guides and diagrams, and nothing els
     await new Promise((done) => server.close(done));
   }
 });
+
+test("the peering guides take each cloud's region and network range", { timeout: 120000 }, async () => {
+  const server = await serveSite();
+  const base = `http://127.0.0.1:${server.address().port}/`;
+  let browser;
+  try {
+    browser = await puppeteer.launch({ headless: true });
+    const page = await browser.newPage(), errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.setViewport({ width: 1280, height: 900 });
+    await page.goto(base, { waitUntil: "networkidle0" });
+    const store = (values) => page.evaluate((values) => localStorage.setItem("perimeter.values.v1", JSON.stringify(values)), values);
+
+    // untouched, a guide shows its own address plan and highlights nothing
+    const plain = await addresses(page, base, "#peering/azure-gcp");
+    assert(plain.code.includes("10.20") && plain.code.includes("10.40") && plain.marked === 0);
+
+    await store({ gcpNet: "172.20.0.0/16", awsRegion: "eu-west-1", gcpRegion: "europe-west4" });
+    const azureGcp = await addresses(page, base, "#peering/azure-gcp");
+    assert(azureGcp.code.includes("172.20") && !azureGcp.code.includes("10.40"), "Google Cloud's range replaces the guide's 10.40");
+    assert(azureGcp.code.includes("10.20"), "Azure keeps the guide's range while it has none of its own");
+    assert(azureGcp.diagram.includes("172.20") && !azureGcp.diagram.includes("10.40"), "the peering diagram follows");
+    assert(await page.$eval("#doc", (doc) => doc.textContent.includes("REGION=europe-west4")), "the region fills the commands");
+    assert.equal(await page.$eval("#values-note", (note) => note.hidden), false, "the note about active values shows on peering guides");
+    assert(!(await page.$eval("#peering-status", (status) => status.textContent)).includes("must differ"));
+
+    const awsGcp = await addresses(page, base, "#peering/aws-gcp");
+    assert(awsGcp.code.includes("10.0") && awsGcp.code.includes("172.20") && !awsGcp.code.includes("10.40"));
+    assert(await page.$eval("#doc", (doc) => doc.textContent.includes("AWS_DEFAULT_REGION=eu-west-1")));
+    // link-local tunnel addresses are never part of a network range
+    assert(awsGcp.code.includes("169.254"));
+
+    // two clouds given the same range: the guide says so instead of showing a broken plan quietly
+    await store({ awsNet: "10.20.0.0/16" });
+    await addresses(page, base, "#peering/aws-azure");
+    assert.match(await page.$eval("#peering-status", (status) => status.textContent), /10\.20\.0\.0\/16: they must differ/);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    server.closeAllConnections();
+    await new Promise((done) => server.close(done));
+  }
+});

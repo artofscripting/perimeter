@@ -43,10 +43,13 @@ Gateway, HA VPN, IKEv2 and BGP</strong>. This is cross-cloud Site-to-Site VPN, n
 native VNet/VPC peering. Workloads remain private; the VPN gateways use public
 IPs for encrypted IPsec transport over the internet.</p>
 <blockquote>
-<p><strong>Before connecting existing baselines:</strong> both use <code>10.0.0.0/16</code>. Readdress
+<p><strong>Before connecting existing baselines:</strong> both use 10.0.0.0/16. Readdress
 or rebuild the networks/subnets to use a non-overlapping plan first. The
 examples below reserve <code>10.20.0.0/16</code> for Azure and <code>10.40.0.0/16</code> for Google
-Cloud. Editing a route, an allowlist or the diagram does not renumber resources.</p>
+Cloud. Editing a route, an allowlist or the diagram does not renumber resources.
+A baseline not built yet can start at another range: set <strong>Network range</strong>
+under <strong>Your values</strong> in the <a href="../azure/">Azure</a> or
+<a href="../gcp/">Google Cloud</a> baseline, and this guide follows it.</p>
 </blockquote>
 <blockquote>
 <p><strong>No CLI access?</strong> Every step below has a click-by-click equivalent in

@@ -4,10 +4,12 @@ Connect an AWS VPC to a Google Cloud VPC with **Site-to-Site VPN, HA VPN,
 IKEv2 and BGP**. This is not native VPC peering. Workloads retain private IPs;
 the gateways use public IPs for encrypted IPsec transport over the internet.
 
-> **Before connecting existing baselines:** both start at `10.0.0.0/16`.
+> **Before connecting existing baselines:** both start at 10.0.0.0/16.
 > Readdress or rebuild the Google Cloud network and its subnets first. Changing
 > the diagram, routes or an allowlist does not renumber existing resources.
-> Check edge, service and office networks too.
+> Check edge, service and office networks too. A baseline not built yet can
+> start at another range: set **Network range** under **Your values** in the
+> [Google Cloud baseline](../gcp/README.md), and this guide follows it.
 
 > **No CLI access?** Every step below has a click-by-click equivalent in
 > [Doing it by hand (consoles)](#doing-it-by-hand-consoles).

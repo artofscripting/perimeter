@@ -6,9 +6,11 @@ Only the VPN gateways have public IPs; the workloads stay private. The IPsec
 tunnels use the public internet as their encrypted transport.
 
 > **Before connecting existing baselines:** every baseline in this repository
-> starts at `10.0.0.0/16`. You cannot connect overlapping networks. Readdress or
+> starts at 10.0.0.0/16. You cannot connect overlapping networks. Readdress or
 > rebuild the Azure network and its subnets first; changing a diagram, a route
-> or an allowlist does not renumber deployed workloads.
+> or an allowlist does not renumber deployed workloads. A baseline not built
+> yet can start at another range: set **Network range** under **Your values**
+> in the [Azure baseline](../azure/README.md), and this guide follows it.
 
 > **No CLI access?** Every step below has a click-by-click equivalent in
 > [Doing it by hand (consoles)](#doing-it-by-hand-consoles). Two Azure settings

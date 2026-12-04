@@ -161,7 +161,7 @@
     variantBtns.forEach(function (b) { b.setAttribute("aria-selected", String(b.dataset.v === lastVariant)); });
     document.getElementById("variants").hidden = peering;
     document.getElementById("peering-controls").hidden = !peering;
-    document.getElementById("values-note").hidden = peering || !valueCount();
+    document.getElementById("values-note").hidden = !valueCount();
     if (peering) { guidesEl.style.removeProperty("--accent"); syncPeering(v); }
     else guidesEl.style.setProperty("--accent", ACCENTS[p]);
 
@@ -206,7 +206,7 @@
     showDiagrams(docEl, base);
     initChecklists(docEl);        // before values are swapped in, so an item's key is its original text
     addSourceViewers(docEl);
-    if (current.p !== "peering") applyValues(docEl);
+    applyValues(docEl);
     highlight(docEl);
     markValues(docEl);
     addCopyButtons(docEl);
@@ -824,14 +824,23 @@
   }
 
   /* A cloud's network range. In that cloud's own guides every 10.0.x.x address
-     moves into the reader's range. netSwaps lists what to replace in the guide
+     moves into the reader's range. The peering guides give each cloud a range
+     of its own (PEER_NET), and there the reader's range replaces that one.
+     netSwaps lists what to replace in the guide
      (p, v); swapNets does it in one pass, so an address that was just written
      is never read again as another cloud's example. */
+  var PEER_NET = { aws: "10.0.", azure: "10.20.", gcp: "10.40." };
+  /* The range a cloud has in a peering guide: the reader's, or the guide's. */
+  function peerRange(cloud) {
+    var f = FIELDS.filter(function (x) { return x.net === cloud; })[0];
+    return values[f.key] || PEER_NET[cloud] + "0.0/16";
+  }
   function netSwaps(p, v) {
     var out = [];
     FIELDS.forEach(function (f) {
       if (!f.net || !values[f.key]) return;
-      var from = p === f.net ? "10.0." : null;
+      var from = p === f.net ? "10.0."
+        : p === "peering" && PEERINGS[v] && PEERINGS[v].providers.indexOf(f.net) >= 0 ? PEER_NET[f.net] : null;
       if (from) out.push({ from: from, to: values[f.key].replace(/0\.0\/16$/, ""), f: f });
     });
     return out;
@@ -941,7 +950,8 @@
     var count = valueCount();
     var badge = document.getElementById("values-badge"), note = document.getElementById("values-note");
     badge.hidden = !count; badge.textContent = count ? String(count) : "";
-    note.hidden = !count || current.p === "peering";
+    note.hidden = !count;
+    if (current.p === "peering") syncPeering(current.v);   // its overlap warning depends on the values
     document.getElementById("values-note-text").textContent = count
       ? (count === 1 ? "One of your values is active" : count + " of your values are active") + "; command changes are highlighted. System Name and Summary apply to diagrams only."
       : "";
@@ -1570,7 +1580,7 @@
     var when = new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
     el.textContent = "Perimeter · " + guideInfo(current.p, current.v).label +
       " · " + location.href.replace(/^https?:\/\//, "") + " · printed " + when +
-      (Object.keys(values).length ? current.p === "peering" ? " · diagram shows applicable reader values" : " · commands show your own values" : "");
+      (Object.keys(values).length ? " · commands show your own values" : "");
   }
   function initPrint() {
     var btn = document.getElementById("print-guide");
@@ -1706,8 +1716,11 @@
       Array.prototype.forEach.call(select.options, function (option) { option.disabled = option.value === (i ? a : b).value; });
       document.getElementById(i ? "peering-b-logo" : "peering-a-logo").src = select.value + "/logo.svg";
     });
+    var clouds = PEERINGS[pair].providers;
     document.getElementById("peering-status").textContent = PEERINGS[pair].label + ": " +
-      PEERINGS[pair].tunnels + " configured IPsec tunnels with BGP. Both workload networks remain private.";
+      PEERINGS[pair].tunnels + " configured IPsec tunnels with BGP. Both workload networks remain private." +
+      (peerRange(clouds[0]) === peerRange(clouds[1])
+        ? " Your values give both networks the range " + peerRange(clouds[0]) + ": they must differ before the two can be connected." : "");
   }
 
   function init() {

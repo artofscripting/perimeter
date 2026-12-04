@@ -42,10 +42,12 @@
 IKEv2 and BGP</strong>. This is not native VPC peering. Workloads retain private IPs;
 the gateways use public IPs for encrypted IPsec transport over the internet.</p>
 <blockquote>
-<p><strong>Before connecting existing baselines:</strong> both start at <code>10.0.0.0/16</code>.
+<p><strong>Before connecting existing baselines:</strong> both start at 10.0.0.0/16.
 Readdress or rebuild the Google Cloud network and its subnets first. Changing
 the diagram, routes or an allowlist does not renumber existing resources.
-Check edge, service and office networks too.</p>
+Check edge, service and office networks too. A baseline not built yet can
+start at another range: set <strong>Network range</strong> under <strong>Your values</strong> in the
+<a href="../gcp/">Google Cloud baseline</a>, and this guide follows it.</p>
 </blockquote>
 <blockquote>
 <p><strong>No CLI access?</strong> Every step below has a click-by-click equivalent in
