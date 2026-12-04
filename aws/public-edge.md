@@ -136,8 +136,10 @@ ALB_ARN=$(aws elbv2 create-load-balancer --name perimeter-alb --type application
 TG_ARN=$(aws elbv2 create-target-group --name perimeter-tg --protocol HTTPS --port 443 \
   --vpc-id "$EDGE_VPC" --target-type ip --health-check-path /healthz \
   --query 'TargetGroups[0].TargetGroupArn' --output text)
-# Register the app's PRIVATE IP (in the app VPC, reachable over peering)
-aws elbv2 register-targets --target-group-arn "$TG_ARN" --targets Id=10.0.1.10
+# Register the app's PRIVATE IP (in the app VPC, reachable over peering).
+# AvailabilityZone=all is required for an address outside the target group's VPC.
+aws elbv2 register-targets --target-group-arn "$TG_ARN" \
+  --targets Id=10.0.1.10,AvailabilityZone=all
 
 aws elbv2 create-listener --load-balancer-arn "$ALB_ARN" --protocol HTTPS --port 443 \
   --certificates CertificateArn=$CERT_ARN --ssl-policy ELBSecurityPolicy-TLS13-1-2-2021-06 \
@@ -443,7 +445,8 @@ All of the above can be built in the console. Set your **Region** first.
    internet-facing, the two public subnets, SG `edge-alb-sg`. **Listeners**: HTTPS
    443, ACM certificate `app.example.com`. **Target group**: type **IP
    addresses**, protocol HTTPS, health check `/healthz`; register the app's
-   private IP. Create.
+   private IP with Network **Other private IP address** and Availability Zone
+   **All**, since it sits in the peered VPC. Create.
 6. In the **baseline** VPC, edit the app workload SG → add inbound HTTPS 443 with
    **Source = edge-alb-sg**.
 

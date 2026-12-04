@@ -85,8 +85,9 @@ APP_SUBNET=$(aws ec2 create-subnet --vpc-id "$VPC_ID" \
   --tag-specifications 'ResourceType=subnet,Tags=[{Key=Name,Value=perimeter-app}]' \
   --query 'Subnet.SubnetId' --output text)
 
+# A different AZ from the app subnet: the RDS subnet group in §5 must span two.
 ENDPOINT_SUBNET=$(aws ec2 create-subnet --vpc-id "$VPC_ID" \
-  --cidr-block 10.0.2.0/24 --availability-zone ${AWS_DEFAULT_REGION}a \
+  --cidr-block 10.0.2.0/24 --availability-zone ${AWS_DEFAULT_REGION}b \
   --tag-specifications 'ResourceType=subnet,Tags=[{Key=Name,Value=perimeter-endpoints}]' \
   --query 'Subnet.SubnetId' --output text)
 
@@ -255,20 +256,27 @@ account through your endpoint.
 ### Private databases (RDS)
 
 ```bash
+# The database gets its own SG: PostgreSQL from the workloads and nothing else
+DB_SG=$(aws ec2 create-security-group --group-name perimeter-db-sg \
+  --description "Private database" --vpc-id "$VPC_ID" --query 'GroupId' --output text)
+aws ec2 authorize-security-group-ingress --group-id "$DB_SG" \
+  --protocol tcp --port 5432 --source-group "$WORKLOAD_SG"
+
+# The two subnets sit in different AZs, which a DB subnet group requires
 aws rds create-db-subnet-group --db-subnet-group-name perimeter-db \
   --db-subnet-group-description "private db" --subnet-ids "$APP_SUBNET" "$ENDPOINT_SUBNET"
 
 aws rds create-db-instance \
   --db-instance-identifier perimeter-db \
   --engine postgres --db-instance-class db.t3.micro --allocated-storage 20 \
-  --master-username admin --manage-master-user-password \
+  --master-username dbadmin --manage-master-user-password \
   --db-subnet-group-name perimeter-db \
-  --vpc-security-group-ids "$WORKLOAD_SG" \
+  --vpc-security-group-ids "$DB_SG" \
   --no-publicly-accessible
 ```
 
-The DB endpoint resolves to a private IP, is reachable only from the workload SG,
-and its password is read from Secrets Manager over PrivateLink.
+The DB endpoint resolves to a private IP, accepts connections only from the
+workload SG, and its password is read from Secrets Manager over PrivateLink.
 
 ---
 
@@ -361,7 +369,8 @@ region — VPC resources are regional, so pick it before you start.
    interface endpoints and private DNS.)*
 3. **Subnets ▸ Create subnet** → VPC `perimeter-vpc`, then add:
    `perimeter-app` (AZ *a*, `10.0.1.0/24`), `perimeter-endpoints`
-   (AZ *a*, `10.0.2.0/24`), and — only if you need public ingress —
+   (AZ *b*, `10.0.2.0/24`; a second AZ because the database subnet group needs
+   two), and — only if you need public ingress —
    `perimeter-ingress` (AZ *a*, `10.0.0.0/24`). **Create subnet**.
    Leave **auto-assign public IPv4 off** on the app and endpoint subnets
    (Subnet ▸ Actions ▸ Edit subnet settings).
@@ -402,11 +411,13 @@ region — VPC resources are regional, so pick it before you start.
     **Gateway** → under **Route tables** tick `perimeter-private-rt` → Create.
 
 ### F. Private database (RDS)
-12. **RDS** console → **Subnet groups ▸ Create** → `perimeter-db`, VPC
-    `perimeter-vpc`, add the app + endpoint subnets.
+12. **EC2 ▸ Security Groups ▸ Create security group** → `perimeter-db-sg`, VPC
+    `perimeter-vpc`, one inbound rule: PostgreSQL 5432, Source =
+    `perimeter-workload-sg`. Then **RDS** console → **Subnet groups ▸ Create** →
+    `perimeter-db`, VPC `perimeter-vpc`, add the app + endpoint subnets.
 13. **Databases ▸ Create database** → *Standard create* → engine (e.g. PostgreSQL)
     → **Connectivity**: VPC `perimeter-vpc`, DB subnet group `perimeter-db`,
-    **Public access = No**, VPC security group = `perimeter-workload-sg` (remove
+    **Public access = No**, VPC security group = `perimeter-db-sg` (remove
     default), **Credentials = Managed in AWS Secrets Manager** → **Create**.
 
 ### G. Private DNS

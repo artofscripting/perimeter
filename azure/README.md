@@ -77,8 +77,9 @@ az network vnet subnet create -g $RG --vnet-name vnet-perimeter \
   -n snet-pe --address-prefixes 10.0.2.0/24
 ```
 
-Disable subnet-level private-endpoint network policies so NSGs still apply to the
-PE subnet (Azure requires this toggle to attach an NSG to a PE subnet):
+Turn on network policies for private endpoints in that subnet. By default, NSG
+rules and route tables are ignored for traffic to a private endpoint; with the
+policy enabled they apply:
 
 ```bash
 az network vnet subnet update -g $RG --vnet-name vnet-perimeter -n snet-pe \
@@ -160,6 +161,11 @@ az network vnet subnet update -g $RG --vnet-name vnet-perimeter -n snet-app \
 > **No rule uses `Internet` or `*` as a source.** Every allow references the
 > known ranges. Re-run the three `allow-*` rules whenever the IP Group changes,
 > or manage the whole NSG from IaC that reads the IP Group.
+
+> `deny-all-inbound` sits above Azure's built-in allows, so it also blocks
+> traffic from other subnets in the VNet and load balancer health probes. If
+> your workloads talk to each other, add an allow for the `VirtualNetwork`
+> service tag (and `AzureLoadBalancer`, if you use one) at a higher priority.
 
 ### Reaching private VMs without public IPs
 

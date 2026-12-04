@@ -138,6 +138,13 @@ gcloud compute firewall-rules create allow-egress-google-apis \
 gcloud compute firewall-rules create allow-internal \
   --network=net-perimeter --direction=INGRESS --action=ALLOW \
   --rules=all --source-ranges=10.0.0.0/16 --priority=1000
+
+# The egress deny above also covers private destinations, so allow those: the
+# VPC itself (which holds the Private Service Connect endpoint from §3b) and
+# the managed-services range that §3c reserves for Cloud SQL.
+gcloud compute firewall-rules create allow-egress-internal \
+  --network=net-perimeter --direction=EGRESS --action=ALLOW \
+  --rules=all --destination-ranges=10.0.0.0/16,10.10.0.0/16 --priority=1000
 ```
 
 ### Org/folder scale — one hierarchical policy as the shared allowlist
@@ -180,7 +187,7 @@ with a private DNS zone, so API traffic never touches a public IP:
 ```bash
 # Route the restricted VIP via the default internet gateway (internal path)
 gcloud compute routes create route-restricted-apis \
-  --network=net-perimeter --destination-range=199.36.153.4/32 \
+  --network=net-perimeter --destination-range=199.36.153.4/30 \
   --next-hop-gateway=default-internet-gateway --priority=1000
 
 # Private DNS: make googleapis.com resolve to the restricted VIP
@@ -203,7 +210,9 @@ gcloud compute addresses create psc-google-apis \
   --global --purpose=PRIVATE_SERVICE_CONNECT --addresses=10.0.0.100 \
   --network=net-perimeter
 
-gcloud compute forwarding-rules create psc-google-apis \
+# An endpoint name for Google APIs allows only lowercase letters and digits
+# (at most 20, starting with a letter), so no hyphens here.
+gcloud compute forwarding-rules create pscgoogleapis \
   --global --network=net-perimeter --address=psc-google-apis \
   --target-google-apis-bundle=all-apis
 ```
@@ -214,7 +223,8 @@ Cloud SQL, Memorystore and similar are reached over a peered private range:
 
 ```bash
 gcloud compute addresses create google-managed-services \
-  --global --purpose=VPC_PEERING --prefix-length=16 --network=net-perimeter
+  --global --purpose=VPC_PEERING --addresses=10.10.0.0 --prefix-length=16 \
+  --network=net-perimeter
 
 gcloud services vpc-peerings connect \
   --service=servicenetworking.googleapis.com \
@@ -283,9 +293,14 @@ gcloud dns record-sets create app.internal.perimeter. --zone=zone-internal \
 Use **Organization Policy** constraints so no future change can expose assets:
 
 ```bash
-# No external IPs on VMs
-gcloud resource-manager org-policies enable-enforce \
-  compute.vmExternalIpAccess --project=$PROJECT
+# No external IPs on VMs. This one is a list constraint, so it takes a policy
+# file that denies every value rather than a simple on/off.
+cat > /tmp/no-external-ip.yaml <<'YAML'
+constraint: constraints/compute.vmExternalIpAccess
+listPolicy:
+  allValues: DENY
+YAML
+gcloud resource-manager org-policies set-policy /tmp/no-external-ip.yaml --project=$PROJECT
 # Restrict/forbid public IPs on Cloud SQL
 gcloud resource-manager org-policies enable-enforce \
   sql.restrictPublicIp --project=$PROJECT
@@ -326,15 +341,32 @@ gcloud sql instances describe sql-perimeter \
 ## 8. Teardown
 
 ```bash
-# Reverse order: SQL -> PSC/forwarding -> peering -> firewall -> subnet -> VPC
+# Reverse order: SQL -> PSC endpoint -> service peering -> DNS -> route ->
+# firewall -> subnet -> VPC. The network only deletes once nothing uses it.
 gcloud sql instances delete sql-perimeter -q
-gcloud compute forwarding-rules delete psc-google-apis --global -q
+gcloud compute forwarding-rules delete pscgoogleapis --global -q
 gcloud compute addresses delete psc-google-apis --global -q
+gcloud services vpc-peerings delete --service=servicenetworking.googleapis.com \
+  --network=net-perimeter -q
+gcloud compute addresses delete google-managed-services --global -q
+
+gcloud dns record-sets delete "*.googleapis.com." --zone=zone-googleapis --type=CNAME
+gcloud dns record-sets delete restricted.googleapis.com. --zone=zone-googleapis --type=A
+gcloud dns managed-zones delete zone-googleapis
+gcloud dns record-sets delete app.internal.perimeter. --zone=zone-internal --type=A
+gcloud dns managed-zones delete zone-internal
+
+gcloud compute routes delete route-restricted-apis -q
 gcloud compute firewall-rules delete allow-allowlist-mgmt allow-internal \
-  allow-egress-google-apis deny-all-ingress deny-all-egress -q
+  allow-egress-internal allow-egress-google-apis deny-all-ingress deny-all-egress -q
 gcloud compute networks subnets delete snet-app --region=$REGION -q
 gcloud compute networks delete net-perimeter -q
 ```
+
+If the peering delete reports that producer services still use the connection,
+wait and retry: Cloud SQL can hold it for a while after the instance is gone.
+The VPC Service Controls perimeter, the access level and the organization
+policies are not network resources and stay until you remove them.
 
 ---
 
@@ -360,7 +392,10 @@ bar).
    Priority `1000`, Direction *Ingress*, Action **Allow**, Targets **Specified
    target tags** → tag `perimeter`, Source IPv4 ranges
    `203.0.113.0/24,198.51.100.7/32,192.0.2.10/32`, Protocols/ports **tcp**
-   `22,3389,443` → **Create**.
+   `22,3389,443` → **Create**. If you created `deny-all-egress`, also add
+   `allow-egress-google-apis` (Egress, Allow, destination `199.36.153.4/30`, tcp
+   `443`) and `allow-egress-internal` (Egress, Allow, destinations
+   `10.0.0.0/16,10.10.0.0/16`, all protocols), or nothing private is reachable.
 4. *(Org scale)* **VPC network ▸ Firewall policies** → create a hierarchical
    policy with the same allow rule and associate it to the org/folder — one
    shared allowlist object.
@@ -376,20 +411,22 @@ bar).
 
 ### D. Private access to Google services
 7. **VPC network ▸ Routes ▸ Create route**: Name `route-restricted-apis`, Network
-   `net-perimeter`, Destination `199.36.153.4/32`, Next hop **Default internet
+   `net-perimeter`, Destination `199.36.153.4/30`, Next hop **Default internet
    gateway** → **Create**.
 8. **Network services ▸ Cloud DNS ▸ Create zone**: *Private*, Zone name
    `googleapis`, DNS name `googleapis.com.`, Network `net-perimeter`. Add an
    **A** record set `restricted.googleapis.com.` → `199.36.153.4`…`.7`, and a
    **CNAME** `*.googleapis.com.` → `restricted.googleapis.com.`.
 9. *(PSC endpoint)* **Network services ▸ Private Service Connect ▸ Endpoints ▸
-   Connect endpoint** → Target **All Google APIs** (all-apis), reserve an
-   internal IP (e.g. `10.0.0.100`) in `net-perimeter` → **Add**.
+   Connect endpoint** → Target **All Google APIs** (all-apis), endpoint name
+   `pscgoogleapis` (lowercase letters and digits only), reserve an internal IP
+   (e.g. `10.0.0.100`) in `net-perimeter` → **Add**.
 
 ### E. Private managed database (Cloud SQL)
 10. **VPC network ▸ Private service connection / Private services access ▸
-    Allocate IP range** → name `google-managed-services`, prefix `/16`; then
-    **Create connection** to `servicenetworking.googleapis.com`.
+    Allocate IP range** → name `google-managed-services`, custom range
+    `10.10.0.0/16`; then **Create connection** to
+    `servicenetworking.googleapis.com`.
 11. **SQL ▸ Create instance ▸ PostgreSQL**. Under **Connections**: tick **Private
     IP**, Network `net-perimeter`; **untick Public IP** → **Create**.
 
