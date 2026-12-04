@@ -27,6 +27,23 @@ flowchart LR
   end
 ```
 
+<details>
+<summary>Text version of the diagram</summary>
+
+```
+ ┌─ AWS VPC  10.0.0.0/16 ─────────────────┐                    ┌─ Google Cloud VPC  10.40.0.0/16 ───────┐
+ │ [ Private workloads 10.0.1.0/24 ]      │                    │ [ Private workloads 10.40.1.0/24 ]     │
+ │    │ logs              ▲               │                    │    │ logs              ▲               │
+ │    ▼                   ▼               │  4 IPsec tunnels   │    ▼                   ▼               │
+ │ [ CloudWatch     ]  [ Virtual private ]│◀──────────────────▶│ [ Cloud Logging  ]  [ HA VPN + Router ]│
+ │   VPN, flow, audit    gateway ASN 64512│    IKEv2 + BGP     │   VPN, firewall       ASN 64514        │
+ │                                        │encrypted, internet │                                        │
+ └────────────────────────────────────────┘                    └────────────────────────────────────────┘
+   Only the gateways have public IPs. No workload does.
+```
+
+</details>
+
 ## 1. Plan the connection
 
 | Setting | AWS | Google Cloud |
@@ -299,12 +316,7 @@ gcloud compute routers get-status cr-vpn --region=$REGION
 aws logs filter-log-events --log-group-name /perimeter/vpn --limit 10
 ```
 
-- [ ] Four tunnels and four BGP sessions are established; only expected prefixes are learned.
-- [ ] Test a listening TCP 443 service over private IPs in both directions.
-- [ ] An unauthorized source/port is denied and no workload acquires a public IP.
-- [ ] Private DNS resolves and endpoint/service authorization is verified separately.
-- [ ] Disable one tunnel at a time in a maintenance window and verify application recovery.
-- [ ] Test large TLS transfers for MTU/MSS issues and confirm logs on both sides.
+Work through the [checklist](#checklist) before calling the connection done.
 
 ## 7. Teardown
 
@@ -411,9 +423,52 @@ as your retention decision requires.
     gateway and Cloud Router, then the two AWS VPN connections, the customer
     gateways and the virtual private gateway.
 
+## What it costs
+
+| Component                                     | List price                                                        | About per month |
+| --------------------------------------------- | ----------------------------------------------------------------- | --------------- |
+| AWS Site-to-Site VPN, two connections         | $0.05 per connection-hour                                         | $73             |
+| AWS virtual private gateway, customer gateways | No charge                                                         | $0              |
+| Google Cloud HA VPN, four tunnels             | $0.05 per tunnel-hour                                             | $146            |
+| HA VPN gateway, Cloud Router, peer gateway    | No charge                                                         | $0              |
+| Traffic leaving AWS through the tunnels       | $0.09/GB after the first 100 GB a month                           | By usage        |
+| Traffic leaving Google Cloud through the tunnels | $0.12/GiB up to 1 TiB a month, then $0.11                      | By usage        |
+| Route 53 Resolver endpoint, each              | $0.125/hour per address, two addresses minimum, + $0.40 per million queries | $182.50 |
+| Cloud DNS forwarding zone                     | $0.20/month + $0.40 per million queries; the inbound policy is free | $0.20         |
+| VPN logs                                      | CloudWatch Logs $0.50/GB; Cloud Logging $0.50/GiB after 50 GiB a month | By usage   |
+
+The connection itself is about $219 a month before traffic and logging.
+Private DNS in both directions needs an inbound and an outbound Route 53
+Resolver endpoint, which adds about $365; the Cloud DNS side is under a dollar.
+
+> List prices in US dollars for US East (N. Virginia) and us-central1 (Iowa), checked in December 2026 and
+> shown at 730 hours a month. Data transfer, storage and compute come on top.
+> Prices change and differ by region, so confirm with the
+> [AWS Pricing Calculator](https://calculator.aws/) and the
+> [Google Cloud pricing calculator](https://cloud.google.com/products/calculator) before you budget.
+
+## Checklist
+
+- [ ] The Google Cloud network was readdressed before connecting: no connected range overlaps another.
+- [ ] Each tunnel has its own pre-shared key, stored in a secrets manager and nowhere else.
+- [ ] Neither side advertises or accepts `0.0.0.0/0`; the admin allowlists were not widened.
+- [ ] Four tunnels and four BGP sessions are established; only expected prefixes are learned.
+- [ ] Test a listening TCP 443 service over private IPs in both directions.
+- [ ] An unauthorized source/port is denied and no workload acquires a public IP.
+- [ ] Private DNS resolves and endpoint/service authorization is verified separately.
+- [ ] Disable one tunnel at a time in a maintenance window and verify application recovery.
+- [ ] Test large TLS transfers for MTU/MSS issues and confirm logs on both sides.
+
 ## Official walkthroughs
 
 - [Google: HA VPN between Google Cloud and AWS](https://docs.cloud.google.com/network-connectivity/docs/vpn/tutorials/create-ha-vpn-connections-google-cloud-aws)
 - [AWS: VPN routing options and path selection](https://docs.aws.amazon.com/vpn/latest/s2svpn/VPNRoutingTypes.html)
 - [Google: Cloud VPN logging and monitoring](https://docs.cloud.google.com/network-connectivity/docs/vpn/how-to/viewing-logs-metrics)
 - [Google: DNS forwarding targets and routing](https://docs.cloud.google.com/dns/docs/zones/forwarding-zones)
+
+## Trademarks
+
+AWS is a trademark of Amazon.com, Inc. or its affiliates; Microsoft Azure is a
+trademark of the Microsoft group of companies; Google Cloud is a trademark of
+Google LLC. This guide is independent reference material and is not endorsed
+by any of them.

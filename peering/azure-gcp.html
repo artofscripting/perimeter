@@ -55,6 +55,21 @@ have no CLI option and are portal steps either way; they are marked.</p>
 </blockquote>
 <h2 id="connection-diagram">Connection diagram</h2>
 <figure class="diagram"><img class="diagram-light" src="azure-gcp.svg" alt="Azure + Google Cloud peering: architecture diagram. A text version follows."><img class="diagram-dark" src="azure-gcp-dark.svg" alt="Azure + Google Cloud peering: architecture diagram. A text version follows."></figure>
+<details>
+<summary>Text version of the diagram</summary>
+
+<pre><code> ┌─ Azure VNet  10.20.0.0/16 ─────────────┐                    ┌─ Google Cloud VPC  10.40.0.0/16 ───────┐
+ │ [ Private workloads 10.20.1.0/24 ]     │                    │ [ Private workloads 10.40.1.0/24 ]     │
+ │    │ logs              ▲               │                    │    │ logs              ▲               │
+ │    ▼                   ▼               │  2 IPsec tunnels   │    ▼                   ▼               │
+ │ [ Log Analytics  ]  [ Active-active   ]│◀──────────────────▶│ [ Cloud Logging  ]  [ HA VPN + Router ]│
+ │   gateway, flow       VPN GW ASN 65515 │    IKEv2 + BGP     │   VPN, firewall       ASN 64514        │
+ │                                        │encrypted, internet │                                        │
+ └────────────────────────────────────────┘                    └────────────────────────────────────────┘
+   Only the gateways have public IPs. No workload does.
+</code></pre>
+</details>
+
 <h2 id="1-reserve-addresses-and-asns">1. Reserve addresses and ASNs</h2>
 <table>
 <thead>
@@ -311,14 +326,7 @@ gcloud compute vpn-tunnels list --filter=&quot;region:$REGION&quot; \
   --format=&#39;table(name,status,detailedStatus)&#39;
 gcloud compute routers get-status cr-vpn --region=$REGION
 </code></pre>
-<ul>
-<li><input disabled="" type="checkbox"> Both HA VPN tunnels and BGP sessions are established; only expected prefixes are learned.</li>
-<li><input disabled="" type="checkbox"> A listening TCP 443 application works over private IPs in both directions.</li>
-<li><input disabled="" type="checkbox"> An unauthorized source/port is denied; workloads retain private-only addresses.</li>
-<li><input disabled="" type="checkbox"> Private DNS and endpoint authorization work independently of tunnel health.</li>
-<li><input disabled="" type="checkbox"> Disable one tunnel at a time during maintenance and verify application recovery.</li>
-<li><input disabled="" type="checkbox"> Test large TLS transfers for MTU/MSS issues and confirm logs on both sides.</li>
-</ul>
+<p>Work through the <a href="#checklist">checklist</a> before calling the connection done.</p>
 <h2 id="7-teardown">7. Teardown</h2>
 <p>Remove the application rules and DNS forwarding first, then the connections and
 tunnels, then the gateways. Delete gateways, the Cloud Router, public IPs and
@@ -418,6 +426,89 @@ two Azure connections and local network gateways, the Azure gateway and
 its public IPs, then the Google BGP sessions and tunnels, the external
 peer gateway, HA VPN gateway and Cloud Router.</li>
 </ol>
+<h2 id="what-it-costs">What it costs</h2>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>List price</th>
+<th>About per month</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Azure VPN Gateway, VpnGw2AZ</td>
+<td>$0.54/hour, with the first 10 site-to-site tunnels included</td>
+<td>$394.20</td>
+</tr>
+<tr>
+<td>Azure VPN Gateway, VpnGw1AZ instead</td>
+<td>$0.21/hour, lower throughput</td>
+<td>$153.30</td>
+</tr>
+<tr>
+<td>Azure Standard public IP, two</td>
+<td>$0.005/hour each</td>
+<td>$7.30</td>
+</tr>
+<tr>
+<td>Google Cloud HA VPN, two tunnels</td>
+<td>$0.05 per tunnel-hour</td>
+<td>$73</td>
+</tr>
+<tr>
+<td>HA VPN gateway, Cloud Router, peer gateway</td>
+<td>No charge</td>
+<td>$0</td>
+</tr>
+<tr>
+<td>Traffic leaving Azure through the tunnels</td>
+<td>$0.087/GB after the first 100 GB a month</td>
+<td>By usage</td>
+</tr>
+<tr>
+<td>Traffic leaving Google Cloud through the tunnels</td>
+<td>$0.12/GiB up to 1 TiB a month, then $0.11</td>
+<td>By usage</td>
+</tr>
+<tr>
+<td>Azure DNS Private Resolver endpoint, each</td>
+<td>$180/month, + $2.50/month per forwarding ruleset</td>
+<td>$180</td>
+</tr>
+<tr>
+<td>Cloud DNS forwarding zone</td>
+<td>$0.20/month + $0.40 per million queries; the inbound policy is free</td>
+<td>$0.20</td>
+</tr>
+<tr>
+<td>VPN logs</td>
+<td>Log Analytics $2.30/GB after 5 GB a month; Cloud Logging $0.50/GiB after 50 GiB</td>
+<td>By usage</td>
+</tr>
+</tbody></table>
+<p>The connection itself is about $475 a month before traffic and logging, and
+most of that is the Azure gateway. Private DNS in both directions needs an
+inbound and an outbound Azure resolver endpoint, which adds about $363; the
+Cloud DNS side is under a dollar.</p>
+<blockquote>
+<p>List prices in US dollars for East US and us-central1 (Iowa), checked in December 2026 and
+shown at 730 hours a month. Data transfer, storage and compute come on top.
+Prices change and differ by region, so confirm with the
+<a href="https://azure.microsoft.com/pricing/calculator/">Azure pricing calculator</a> and the
+<a href="https://cloud.google.com/products/calculator">Google Cloud pricing calculator</a> before you budget.</p>
+</blockquote>
+<h2 id="checklist">Checklist</h2>
+<ul>
+<li><input disabled="" type="checkbox"> Both networks were readdressed before connecting: no connected range overlaps another.</li>
+<li><input disabled="" type="checkbox"> Each tunnel has its own pre-shared key, stored in a secrets manager and nowhere else.</li>
+<li><input disabled="" type="checkbox"> Neither side advertises or accepts <code>0.0.0.0/0</code>; the admin allowlists were not widened.</li>
+<li><input disabled="" type="checkbox"> Both HA VPN tunnels and BGP sessions are established; only expected prefixes are learned.</li>
+<li><input disabled="" type="checkbox"> A listening TCP 443 application works over private IPs in both directions.</li>
+<li><input disabled="" type="checkbox"> An unauthorized source/port is denied; workloads retain private-only addresses.</li>
+<li><input disabled="" type="checkbox"> Private DNS and endpoint authorization work independently of tunnel health.</li>
+<li><input disabled="" type="checkbox"> Disable one tunnel at a time during maintenance and verify application recovery.</li>
+<li><input disabled="" type="checkbox"> Test large TLS transfers for MTU/MSS issues and confirm logs on both sides.</li>
+</ul>
 <h2 id="official-walkthroughs">Official walkthroughs</h2>
 <ul>
 <li><a href="https://docs.cloud.google.com/network-connectivity/docs/vpn/tutorials/create-ha-vpn-connections-google-cloud-azure">Google: HA VPN between Google Cloud and Azure</a></li>
@@ -426,6 +517,11 @@ peer gateway, HA VPN gateway and Cloud Router.</li>
 <li><a href="https://docs.cloud.google.com/network-connectivity/docs/vpn/how-to/viewing-logs-metrics">Google: Cloud VPN logging and monitoring</a></li>
 <li><a href="https://docs.cloud.google.com/dns/docs/zones/forwarding-zones">Google: DNS forwarding targets and routing</a></li>
 </ul>
+<h2 id="trademarks">Trademarks</h2>
+<p>AWS is a trademark of Amazon.com, Inc. or its affiliates; Microsoft Azure is a
+trademark of the Microsoft group of companies; Google Cloud is a trademark of
+Google LLC. This guide is independent reference material and is not endorsed
+by any of them.</p>
         </article>
         <nav class="plain-guides" aria-label="All guides"><strong>All guides:</strong> <a href="../aws/">AWS baseline</a> &middot; <a href="../aws/public-edge.html">AWS public edge</a> &middot; <a href="../azure/">Azure baseline</a> &middot; <a href="../azure/public-edge.html">Azure public edge</a> &middot; <a href="../gcp/">Google Cloud baseline</a> &middot; <a href="../gcp/public-edge.html">Google Cloud public edge</a> &middot; <a href="aws-azure.html">AWS + Azure peering</a> &middot; <a href="aws-gcp.html">AWS + Google Cloud peering</a> &middot; <strong>Azure + Google Cloud peering</strong></nav>
       </div>

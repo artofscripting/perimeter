@@ -29,6 +29,23 @@ flowchart LR
   end
 ```
 
+<details>
+<summary>Text version of the diagram</summary>
+
+```
+ ┌─ Azure VNet  10.20.0.0/16 ─────────────┐                    ┌─ Google Cloud VPC  10.40.0.0/16 ───────┐
+ │ [ Private workloads 10.20.1.0/24 ]     │                    │ [ Private workloads 10.40.1.0/24 ]     │
+ │    │ logs              ▲               │                    │    │ logs              ▲               │
+ │    ▼                   ▼               │  2 IPsec tunnels   │    ▼                   ▼               │
+ │ [ Log Analytics  ]  [ Active-active   ]│◀──────────────────▶│ [ Cloud Logging  ]  [ HA VPN + Router ]│
+ │   gateway, flow       VPN GW ASN 65515 │    IKEv2 + BGP     │   VPN, firewall       ASN 64514        │
+ │                                        │encrypted, internet │                                        │
+ └────────────────────────────────────────┘                    └────────────────────────────────────────┘
+   Only the gateways have public IPs. No workload does.
+```
+
+</details>
+
 ## 1. Reserve addresses and ASNs
 
 | Setting | Azure | Google Cloud |
@@ -271,12 +288,7 @@ gcloud compute vpn-tunnels list --filter="region:$REGION" \
 gcloud compute routers get-status cr-vpn --region=$REGION
 ```
 
-- [ ] Both HA VPN tunnels and BGP sessions are established; only expected prefixes are learned.
-- [ ] A listening TCP 443 application works over private IPs in both directions.
-- [ ] An unauthorized source/port is denied; workloads retain private-only addresses.
-- [ ] Private DNS and endpoint authorization work independently of tunnel health.
-- [ ] Disable one tunnel at a time during maintenance and verify application recovery.
-- [ ] Test large TLS transfers for MTU/MSS issues and confirm logs on both sides.
+Work through the [checklist](#checklist) before calling the connection done.
 
 ## 7. Teardown
 
@@ -382,6 +394,44 @@ gcloud compute routers delete cr-vpn --region $REGION -q
     its public IPs, then the Google BGP sessions and tunnels, the external
     peer gateway, HA VPN gateway and Cloud Router.
 
+## What it costs
+
+| Component                                     | List price                                                        | About per month |
+| --------------------------------------------- | ----------------------------------------------------------------- | --------------- |
+| Azure VPN Gateway, VpnGw2AZ                   | $0.54/hour, with the first 10 site-to-site tunnels included       | $394.20         |
+| Azure VPN Gateway, VpnGw1AZ instead           | $0.21/hour, lower throughput                                      | $153.30         |
+| Azure Standard public IP, two                 | $0.005/hour each                                                  | $7.30           |
+| Google Cloud HA VPN, two tunnels              | $0.05 per tunnel-hour                                             | $73             |
+| HA VPN gateway, Cloud Router, peer gateway    | No charge                                                         | $0              |
+| Traffic leaving Azure through the tunnels     | $0.087/GB after the first 100 GB a month                          | By usage        |
+| Traffic leaving Google Cloud through the tunnels | $0.12/GiB up to 1 TiB a month, then $0.11                      | By usage        |
+| Azure DNS Private Resolver endpoint, each     | $180/month, + $2.50/month per forwarding ruleset                  | $180            |
+| Cloud DNS forwarding zone                     | $0.20/month + $0.40 per million queries; the inbound policy is free | $0.20         |
+| VPN logs                                      | Log Analytics $2.30/GB after 5 GB a month; Cloud Logging $0.50/GiB after 50 GiB | By usage |
+
+The connection itself is about $475 a month before traffic and logging, and
+most of that is the Azure gateway. Private DNS in both directions needs an
+inbound and an outbound Azure resolver endpoint, which adds about $363; the
+Cloud DNS side is under a dollar.
+
+> List prices in US dollars for East US and us-central1 (Iowa), checked in December 2026 and
+> shown at 730 hours a month. Data transfer, storage and compute come on top.
+> Prices change and differ by region, so confirm with the
+> [Azure pricing calculator](https://azure.microsoft.com/pricing/calculator/) and the
+> [Google Cloud pricing calculator](https://cloud.google.com/products/calculator) before you budget.
+
+## Checklist
+
+- [ ] Both networks were readdressed before connecting: no connected range overlaps another.
+- [ ] Each tunnel has its own pre-shared key, stored in a secrets manager and nowhere else.
+- [ ] Neither side advertises or accepts `0.0.0.0/0`; the admin allowlists were not widened.
+- [ ] Both HA VPN tunnels and BGP sessions are established; only expected prefixes are learned.
+- [ ] A listening TCP 443 application works over private IPs in both directions.
+- [ ] An unauthorized source/port is denied; workloads retain private-only addresses.
+- [ ] Private DNS and endpoint authorization work independently of tunnel health.
+- [ ] Disable one tunnel at a time during maintenance and verify application recovery.
+- [ ] Test large TLS transfers for MTU/MSS issues and confirm logs on both sides.
+
 ## Official walkthroughs
 
 - [Google: HA VPN between Google Cloud and Azure](https://docs.cloud.google.com/network-connectivity/docs/vpn/tutorials/create-ha-vpn-connections-google-cloud-azure)
@@ -389,3 +439,10 @@ gcloud compute routers delete cr-vpn --region $REGION -q
 - [Azure: VPN Gateway monitoring](https://learn.microsoft.com/en-us/azure/vpn-gateway/monitor-vpn-gateway)
 - [Google: Cloud VPN logging and monitoring](https://docs.cloud.google.com/network-connectivity/docs/vpn/how-to/viewing-logs-metrics)
 - [Google: DNS forwarding targets and routing](https://docs.cloud.google.com/dns/docs/zones/forwarding-zones)
+
+## Trademarks
+
+AWS is a trademark of Amazon.com, Inc. or its affiliates; Microsoft Azure is a
+trademark of the Microsoft group of companies; Google Cloud is a trademark of
+Google LLC. This guide is independent reference material and is not endorsed
+by any of them.

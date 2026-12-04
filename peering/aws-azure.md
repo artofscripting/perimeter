@@ -29,6 +29,23 @@ flowchart LR
   end
 ```
 
+<details>
+<summary>Text version of the diagram</summary>
+
+```
+ ┌─ AWS VPC  10.0.0.0/16 ─────────────────┐                    ┌─ Azure VNet  10.20.0.0/16 ─────────────┐
+ │ [ Private workloads 10.0.1.0/24 ]      │                    │ [ Private workloads 10.20.1.0/24 ]     │
+ │    │ logs              ▲               │                    │    │ logs              ▲               │
+ │    ▼                   ▼               │  4 IPsec tunnels   │    ▼                   ▼               │
+ │ [ CloudWatch     ]  [ Virtual private ]│◀──────────────────▶│ [ Log Analytics  ]  [ Active-active   ]│
+ │   VPN, flow, audit    gateway ASN 64512│    IKEv2 + BGP     │   gateway, flow       VPN GW ASN 65515 │
+ │                                        │encrypted, internet │                                        │
+ └────────────────────────────────────────┘                    └────────────────────────────────────────┘
+   Only the gateways have public IPs. No workload does.
+```
+
+</details>
+
 ## 1. Plan addresses and permissions
 
 | Setting | AWS | Azure |
@@ -297,12 +314,7 @@ az network vnet-gateway list-learned-routes -g $RG -n vgw-perimeter -o table
 aws logs filter-log-events --log-group-name /perimeter/vpn --limit 10
 ```
 
-- [ ] All four tunnels and their BGP sessions are configured; learned prefixes match the plan.
-- [ ] Test TCP 443 in **both directions** between private test workloads with a listening service.
-- [ ] An unauthorized port/source is denied; workloads still have no public IPs.
-- [ ] Private DNS returns the remote private endpoint address and the service is authorized.
-- [ ] In a maintenance window, disable one tunnel at a time and verify application traffic recovers.
-- [ ] Check MTU/MSS if small requests work but larger TLS transfers fail; gateway logs arrive on both sides.
+Work through the [checklist](#checklist) before calling the connection done.
 
 ## 7. Teardown
 
@@ -409,9 +421,54 @@ as your retention decision requires.
     its two public IPs, then the two AWS VPN connections, the customer
     gateways and the virtual private gateway.
 
+## What it costs
+
+| Component                                     | List price                                                        | About per month |
+| --------------------------------------------- | ----------------------------------------------------------------- | --------------- |
+| AWS Site-to-Site VPN, two connections         | $0.05 per connection-hour                                         | $73             |
+| AWS virtual private gateway, customer gateways | No charge                                                         | $0              |
+| Azure VPN Gateway, VpnGw2AZ                   | $0.54/hour, with the first 10 site-to-site tunnels included       | $394.20         |
+| Azure VPN Gateway, VpnGw1AZ instead           | $0.21/hour, lower throughput                                      | $153.30         |
+| Azure Standard public IP, two                 | $0.005/hour each                                                  | $7.30           |
+| Traffic leaving AWS through the tunnels       | $0.09/GB after the first 100 GB a month                           | By usage        |
+| Traffic leaving Azure through the tunnels     | $0.087/GB after the first 100 GB a month                          | By usage        |
+| Route 53 Resolver endpoint, each              | $0.125/hour per address, two addresses minimum, + $0.40 per million queries | $182.50 |
+| Azure DNS Private Resolver endpoint, each     | $180/month, + $2.50/month per forwarding ruleset                  | $180            |
+| VPN logs                                      | CloudWatch Logs $0.50/GB; Log Analytics $2.30/GB after 5 GB a month | By usage      |
+
+The connection itself is about $475 a month before traffic and logging, and
+most of that is the Azure gateway. Private DNS in both directions needs an
+inbound and an outbound endpoint on each side, which adds about $728.
+Forwarding one way only halves that.
+
+> List prices in US dollars for US East (N. Virginia) and East US, checked in December 2026 and
+> shown at 730 hours a month. Data transfer, storage and compute come on top.
+> Prices change and differ by region, so confirm with the
+> [AWS Pricing Calculator](https://calculator.aws/) and the
+> [Azure pricing calculator](https://azure.microsoft.com/pricing/calculator/) before you budget.
+
+## Checklist
+
+- [ ] The Azure network was readdressed before connecting: no connected range overlaps another.
+- [ ] Each tunnel has its own pre-shared key, stored in a secrets manager and nowhere else.
+- [ ] Neither side advertises or accepts `0.0.0.0/0`; the admin allowlists were not widened.
+- [ ] All four tunnels and their BGP sessions are configured; learned prefixes match the plan.
+- [ ] Test TCP 443 in **both directions** between private test workloads with a listening service.
+- [ ] An unauthorized port/source is denied; workloads still have no public IPs.
+- [ ] Private DNS returns the remote private endpoint address and the service is authorized.
+- [ ] In a maintenance window, disable one tunnel at a time and verify application traffic recovers.
+- [ ] Check MTU/MSS if small requests work but larger TLS transfers fail; gateway logs arrive on both sides.
+
 ## Official walkthroughs
 
 - [Microsoft: BGP-enabled Azure to AWS connection](https://learn.microsoft.com/en-us/azure/vpn-gateway/vpn-gateway-howto-aws-bgp)
 - [AWS: Site-to-Site VPN setup](https://docs.aws.amazon.com/vpn/latest/s2svpn/SetUpVPNConnections.html)
 - [AWS: VPN tunnel logging](https://docs.aws.amazon.com/vpn/latest/s2svpn/monitoring-logs.html)
 - [Azure: VPN Gateway monitoring](https://learn.microsoft.com/en-us/azure/vpn-gateway/monitor-vpn-gateway)
+
+## Trademarks
+
+AWS is a trademark of Amazon.com, Inc. or its affiliates; Microsoft Azure is a
+trademark of the Microsoft group of companies; Google Cloud is a trademark of
+Google LLC. This guide is independent reference material and is not endorsed
+by any of them.

@@ -53,6 +53,21 @@ Check edge, service and office networks too.</p>
 </blockquote>
 <h2 id="connection-diagram">Connection diagram</h2>
 <figure class="diagram"><img class="diagram-light" src="aws-gcp.svg" alt="AWS + Google Cloud peering: architecture diagram. A text version follows."><img class="diagram-dark" src="aws-gcp-dark.svg" alt="AWS + Google Cloud peering: architecture diagram. A text version follows."></figure>
+<details>
+<summary>Text version of the diagram</summary>
+
+<pre><code> ┌─ AWS VPC  10.0.0.0/16 ─────────────────┐                    ┌─ Google Cloud VPC  10.40.0.0/16 ───────┐
+ │ [ Private workloads 10.0.1.0/24 ]      │                    │ [ Private workloads 10.40.1.0/24 ]     │
+ │    │ logs              ▲               │                    │    │ logs              ▲               │
+ │    ▼                   ▼               │  4 IPsec tunnels   │    ▼                   ▼               │
+ │ [ CloudWatch     ]  [ Virtual private ]│◀──────────────────▶│ [ Cloud Logging  ]  [ HA VPN + Router ]│
+ │   VPN, flow, audit    gateway ASN 64512│    IKEv2 + BGP     │   VPN, firewall       ASN 64514        │
+ │                                        │encrypted, internet │                                        │
+ └────────────────────────────────────────┘                    └────────────────────────────────────────┘
+   Only the gateways have public IPs. No workload does.
+</code></pre>
+</details>
+
 <h2 id="1-plan-the-connection">1. Plan the connection</h2>
 <table>
 <thead>
@@ -343,14 +358,7 @@ gcloud compute vpn-tunnels list --filter=&quot;region:$REGION&quot; \
 gcloud compute routers get-status cr-vpn --region=$REGION
 aws logs filter-log-events --log-group-name /perimeter/vpn --limit 10
 </code></pre>
-<ul>
-<li><input disabled="" type="checkbox"> Four tunnels and four BGP sessions are established; only expected prefixes are learned.</li>
-<li><input disabled="" type="checkbox"> Test a listening TCP 443 service over private IPs in both directions.</li>
-<li><input disabled="" type="checkbox"> An unauthorized source/port is denied and no workload acquires a public IP.</li>
-<li><input disabled="" type="checkbox"> Private DNS resolves and endpoint/service authorization is verified separately.</li>
-<li><input disabled="" type="checkbox"> Disable one tunnel at a time in a maintenance window and verify application recovery.</li>
-<li><input disabled="" type="checkbox"> Test large TLS transfers for MTU/MSS issues and confirm logs on both sides.</li>
-</ul>
+<p>Work through the <a href="#checklist">checklist</a> before calling the connection done.</p>
 <h2 id="7-teardown">7. Teardown</h2>
 <p>Remove the application rules and DNS forwarding first, then the tunnels, then
 the gateways. Delete routers, gateways and resolver endpoints only if they are
@@ -450,6 +458,83 @@ four Google BGP sessions and tunnels, the external peer gateway, HA VPN
 gateway and Cloud Router, then the two AWS VPN connections, the customer
 gateways and the virtual private gateway.</li>
 </ol>
+<h2 id="what-it-costs">What it costs</h2>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>List price</th>
+<th>About per month</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>AWS Site-to-Site VPN, two connections</td>
+<td>$0.05 per connection-hour</td>
+<td>$73</td>
+</tr>
+<tr>
+<td>AWS virtual private gateway, customer gateways</td>
+<td>No charge</td>
+<td>$0</td>
+</tr>
+<tr>
+<td>Google Cloud HA VPN, four tunnels</td>
+<td>$0.05 per tunnel-hour</td>
+<td>$146</td>
+</tr>
+<tr>
+<td>HA VPN gateway, Cloud Router, peer gateway</td>
+<td>No charge</td>
+<td>$0</td>
+</tr>
+<tr>
+<td>Traffic leaving AWS through the tunnels</td>
+<td>$0.09/GB after the first 100 GB a month</td>
+<td>By usage</td>
+</tr>
+<tr>
+<td>Traffic leaving Google Cloud through the tunnels</td>
+<td>$0.12/GiB up to 1 TiB a month, then $0.11</td>
+<td>By usage</td>
+</tr>
+<tr>
+<td>Route 53 Resolver endpoint, each</td>
+<td>$0.125/hour per address, two addresses minimum, + $0.40 per million queries</td>
+<td>$182.50</td>
+</tr>
+<tr>
+<td>Cloud DNS forwarding zone</td>
+<td>$0.20/month + $0.40 per million queries; the inbound policy is free</td>
+<td>$0.20</td>
+</tr>
+<tr>
+<td>VPN logs</td>
+<td>CloudWatch Logs $0.50/GB; Cloud Logging $0.50/GiB after 50 GiB a month</td>
+<td>By usage</td>
+</tr>
+</tbody></table>
+<p>The connection itself is about $219 a month before traffic and logging.
+Private DNS in both directions needs an inbound and an outbound Route 53
+Resolver endpoint, which adds about $365; the Cloud DNS side is under a dollar.</p>
+<blockquote>
+<p>List prices in US dollars for US East (N. Virginia) and us-central1 (Iowa), checked in December 2026 and
+shown at 730 hours a month. Data transfer, storage and compute come on top.
+Prices change and differ by region, so confirm with the
+<a href="https://calculator.aws/">AWS Pricing Calculator</a> and the
+<a href="https://cloud.google.com/products/calculator">Google Cloud pricing calculator</a> before you budget.</p>
+</blockquote>
+<h2 id="checklist">Checklist</h2>
+<ul>
+<li><input disabled="" type="checkbox"> The Google Cloud network was readdressed before connecting: no connected range overlaps another.</li>
+<li><input disabled="" type="checkbox"> Each tunnel has its own pre-shared key, stored in a secrets manager and nowhere else.</li>
+<li><input disabled="" type="checkbox"> Neither side advertises or accepts <code>0.0.0.0/0</code>; the admin allowlists were not widened.</li>
+<li><input disabled="" type="checkbox"> Four tunnels and four BGP sessions are established; only expected prefixes are learned.</li>
+<li><input disabled="" type="checkbox"> Test a listening TCP 443 service over private IPs in both directions.</li>
+<li><input disabled="" type="checkbox"> An unauthorized source/port is denied and no workload acquires a public IP.</li>
+<li><input disabled="" type="checkbox"> Private DNS resolves and endpoint/service authorization is verified separately.</li>
+<li><input disabled="" type="checkbox"> Disable one tunnel at a time in a maintenance window and verify application recovery.</li>
+<li><input disabled="" type="checkbox"> Test large TLS transfers for MTU/MSS issues and confirm logs on both sides.</li>
+</ul>
 <h2 id="official-walkthroughs">Official walkthroughs</h2>
 <ul>
 <li><a href="https://docs.cloud.google.com/network-connectivity/docs/vpn/tutorials/create-ha-vpn-connections-google-cloud-aws">Google: HA VPN between Google Cloud and AWS</a></li>
@@ -457,6 +542,11 @@ gateways and the virtual private gateway.</li>
 <li><a href="https://docs.cloud.google.com/network-connectivity/docs/vpn/how-to/viewing-logs-metrics">Google: Cloud VPN logging and monitoring</a></li>
 <li><a href="https://docs.cloud.google.com/dns/docs/zones/forwarding-zones">Google: DNS forwarding targets and routing</a></li>
 </ul>
+<h2 id="trademarks">Trademarks</h2>
+<p>AWS is a trademark of Amazon.com, Inc. or its affiliates; Microsoft Azure is a
+trademark of the Microsoft group of companies; Google Cloud is a trademark of
+Google LLC. This guide is independent reference material and is not endorsed
+by any of them.</p>
         </article>
         <nav class="plain-guides" aria-label="All guides"><strong>All guides:</strong> <a href="../aws/">AWS baseline</a> &middot; <a href="../aws/public-edge.html">AWS public edge</a> &middot; <a href="../azure/">Azure baseline</a> &middot; <a href="../azure/public-edge.html">Azure public edge</a> &middot; <a href="../gcp/">Google Cloud baseline</a> &middot; <a href="../gcp/public-edge.html">Google Cloud public edge</a> &middot; <a href="aws-azure.html">AWS + Azure peering</a> &middot; <strong>AWS + Google Cloud peering</strong> &middot; <a href="azure-gcp.html">Azure + Google Cloud peering</a></nav>
       </div>

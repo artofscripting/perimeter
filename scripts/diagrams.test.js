@@ -679,7 +679,7 @@ test("peering selects every cloud pair with deep links, values, PNGs, search and
       assert.deepEqual(await page.$$eval(".peering-choice select", (selects) => selects.map((select) => select.value).sort()), pair.split("-").sort());
       assert(await page.$eval("#doc", (doc) => /not native|not.*native/s.test(doc.textContent)));
       assert(await page.$eval("#doc", (doc) => doc.textContent.includes("10.0.0.0/16") && /overlap/.test(doc.textContent)));
-      assert.equal(await page.$$eval("#doc .tasks input", (boxes) => boxes.length), 6);
+      assert.equal(await page.$$eval("#doc .tasks input", (boxes) => boxes.length), 9);
       const status = await page.$eval("#peering-status", (status) => status.textContent);
       assert(status.includes(`${pair.startsWith("aws") ? 4 : 2} configured IPsec tunnels`));
       for (const theme of ["light", "dark"]) {
