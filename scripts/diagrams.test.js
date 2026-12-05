@@ -184,10 +184,12 @@ test("diagram labels stay inside their cards and the canvas", { timeout: 60000 }
       { workloads: ["Payroll API"], ubuntuName: "Ubuntu jump host with long name" },
       { services: ["Orders database", "Document storage", "App secrets", "Event queue"] },
       { services: ["A very long managed service name", "b", "c", "d", "e"], workloads: ["x", "y", "z", "w", "v"], ubuntu: false },
+      { services: ["a", "b", "c", "d", "e", "f"], networks: 1 },
+      { workloads: ["Payroll API", "b", "c", "d", "e"], networks: 2 },
       { systemName: "Northstar production platform", summary: "Private services for secure application delivery." },
       { systemName: "W".repeat(52), summary: "W".repeat(90) }];
     for (const options of variants) {
-      for (const [, target, spec] of buildDiagrams(options).slice(1)) {
+      for (const [, target, spec] of buildDiagrams(options)) {
         for (const theme of ["light", "dark"]) {
           const label = `${target} ${theme} ${JSON.stringify(options)}`;
           const source = render(spec, theme, icons, logos);
@@ -223,11 +225,17 @@ test("diagram labels stay inside their cards and the canvas", { timeout: 60000 }
           assert.deepEqual(problems.bad, [], `${label}: labels overflow`);
           await assertLogoFits(page, spec.providerLogo || spec.items.filter((item) => item.type === "provider-logo").map((item) => item.provider), label);
           if (!target.startsWith("peering/")) {
+            const shown = (list) => list.length > 5 ? list.slice(0, 4) : list;
+            for (const name of shown(options.workloads ?? [])) assert(problems.text.includes(name), `${label}: shows ${name}`);
+            if (options.workloads?.length > 5) assert(problems.text.includes(`+${options.workloads.length - 4} more`), `${label}: counts the rest`);
+            if (options.workloads?.length === 5) assert(!problems.text.includes(" more"), `${label}: five workloads fit without a count`);
+            for (const name of shown(options.services ?? [])) assert(problems.text.includes(name), `${label}: shows ${name}`);
+            if (options.services?.length > 5) assert(problems.text.includes(`+${options.services.length - 4} more`), `${label}: counts the other services`);
+            const rows = (problems.text.match(/HQ office|Corp VPN egress|On-call admin/g) || []).length;
+            assert.equal(rows, options.networks || 3, `${label}: one allowlist row per network`);
+          }
+          if (target.includes("/") && !target.startsWith("peering/")) {
             assert.equal(problems.text.includes("Ubuntu 24.04"), options.ubuntu !== false, `${label}: Ubuntu VM shown only when included`);
-            for (const name of (options.workloads ?? []).slice(0, 3)) assert(problems.text.includes(name), `${label}: shows ${name}`);
-            if (options.workloads?.length > 4) assert(problems.text.includes(`+${options.workloads.length - 3} more`), `${label}: counts the rest`);
-            for (const name of (options.services ?? []).slice(0, 3)) assert(problems.text.includes(name), `${label}: shows ${name}`);
-            if (options.services?.length > 4) assert(problems.text.includes(`+${options.services.length - 3} more`), `${label}: counts the other services`);
             if (options.ubuntuName && options.ubuntu !== false) assert(problems.text.includes(options.ubuntuName), label);
           }
           if (options.systemName) assert(problems.text.includes(options.systemName), `${label}: replaces the system title`);
@@ -405,6 +413,12 @@ test("site diagrams preserve themes, PNG downloads, print, mobile, values, searc
     assert(one.includes("--ip-addresses 10.9.0.0/16\n"), "space-separated list shrinks to one");
     assert(/cidrAddress = "10\.9\.0\.0\/16" }\n/.test(one), "last-line pattern used for a single network");
     assert(!one.includes("cidrAddress = \"198.51.100.7/32\""), "removed networks leave the list");
+    await page.waitForFunction(() => [...document.querySelectorAll("figure.diagram img")].every((image) => image.src.startsWith("data:") && image.complete));
+    for (const selector of ["#doc figure.diagram img", "#overview figure.diagram img"]) {
+      const oneSvg = await page.$eval(selector, (image) => decodeURIComponent(image.src.split(",")[1]));
+      assert(oneSvg.includes("10.9.0.0/16"), `${selector}: shows the one network`);
+      assert(!oneSvg.includes("not used") && !oneSvg.includes("192.0.2.10/32"), `${selector}: no unused network rows`);
+    }
 
     await page.click("#values-open");
     assert.equal(await page.$$eval("#values-fields .field.net", (rows) => rows.length), 1);

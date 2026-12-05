@@ -47,8 +47,11 @@ const clouds = {
 //   workloads          names of the private workloads; the first few are drawn
 //   services           names of the managed services reached over private endpoints
 //   idp                the identity provider the public edge signs users in with
+//   networks           how many known networks the reader has (1 or 2); the
+//                      allowlist card drops the rows it doesn't need
 // With none set, the drawings are the generated ones.
-const SHOWN = 4;
+const SHOWN = 5;
+const networkRows = (o) => o.networks >= 1 && o.networks < knownNetworks.length ? knownNetworks.slice(0, o.networks) : knownNetworks;
 const listed = (names) => names.length > SHOWN ? [...names.slice(0, SHOWN - 1), `+${names.length - SHOWN + 1} more`] : names;
 const ubuntuCard = (p, o) => o.ubuntuName
   ? { ...p.ubuntu, title: o.ubuntuName, lines: [p.ubuntu.lines[0], "Ubuntu 24.04 · ufw · hardened"], fit: "title" }
@@ -82,7 +85,7 @@ function baseline(p, d, o) {
     privateLegend: p.privateLegend, legend: ["allow", "private", "blocked"],
     items: [
       { type: "internet", x: 700, y: 22, w: 260, title: "Public Internet", sub: d.internet, to: [830, 112] },
-      { type: "allowlist", x: 40, y: 180, w: 236, heading: "KNOWN NETWORKS", sub: "the one allowlist object", rows: knownNetworks, footer: [p.allowlist] },
+      { type: "allowlist", x: 40, y: 180, w: 236, heading: "KNOWN NETWORKS", sub: "the one allowlist object", rows: networkRows(o), footer: [p.allowlist] },
       { type: "node", x: 40, y: data + 11, w: 236, h: nodeHeight(logging.lines.length), ...logging },
       { type: "boundary", x: 316, y: 112, w: 644, h: 566 + shift, label: p.network, meta: p.meta },
       { type: "zone", x: 346, y: zoneY, w: d.side.inZone ? 584 : 310, h: zoneHeight, label: p.appZone },
@@ -93,7 +96,10 @@ function baseline(p, d, o) {
       { type: "node", x: 366, y: data, w: 266, h: dataHeight, tone: "accent", icon: "lan-connect", ...d.endpoints },
       { type: "node", x: 664, y: data, w: 246, h: servicesHeight, icon: "cloud-lock", ...services },
       { type: "edge", kind: "allow", points: [[276, row1 + 42], [364, row1 + 42]], label: "allow only", at: [284, row1 + 32] },
-      ...ubuntu ? [{ type: "edge", kind: "allow", points: [[276, row2 + 53], [364, row2 + 53]] }] : [],
+      // From the allowlist card, or, when fewer networks leave it short, branching off the arrow above.
+      ...ubuntu ? [{ type: "edge", kind: "allow", points: 180 + allowlistHeight(networkRows(o).length, 1) > row2 + 53
+        ? [[276, row2 + 53], [364, row2 + 53]]
+        : [[320, row1 + 42], [320, row2 + 53], [364, row2 + 53]] }] : [],
       { type: "edge", kind: "private", points: [[500, row1 + stack], [500, dataZone - 2]], label: p.inside, at: [512, dataZone - 18] },
       { type: "edge", kind: "private", points: [[632, data + 62], [662, data + 62]] },
       { type: "edge", kind: "private", points: [[364, data + 62], [278, data + 62]], label: "logs", at: [283, data + 52] }
@@ -145,7 +151,7 @@ function edge(p, d, o) {
       { type: "zone", x: 336, y: 734 + shift, w: 608, h: 162 + extra, label: p.dataZone },
       { type: "node", tone: "accent", x: 352, y: row2, w: 280, h: row2Height, icon: "lan-connect", ...d.endpoints },
       { type: "node", x: 652, y: row2, w: 276, h: row2Height + extra, icon: "cloud-lock", ...services },
-      { type: "allowlist", x: 40, y: 500, w: 236, heading: "KNOWN NETWORKS", sub: "the baseline allowlist", rows: knownNetworks, footer: [p.allowlist] },
+      { type: "allowlist", x: 40, y: 500, w: 236, heading: "KNOWN NETWORKS", sub: "the baseline allowlist", rows: networkRows(o), footer: [p.allowlist] },
       { type: "node", x: 40, y: row2, w: 236, h: nodeHeight(loggingCard(p, o).lines.length), ...loggingCard(p, o) },
       { type: "edge", kind: "public", points: [[500, 132], [500, 150]] },
       { type: "edge", kind: "public", points: [[400, 222], [400, 298]], label: d.origin, at: [412, 244] },
@@ -161,31 +167,46 @@ function edge(p, d, o) {
     ]
   };
 }
-const shared = {
-  accent: "shared", width: 1000, height: 500,
-  title: "One model across AWS · Azure · GCP",
-  subtitle: "Known-IP allowlist in → one VPC, all assets private → services reached over private endpoints",
-  legend: ["allow", "private", "blocked"],
-  items: [
-    { type: "internet", x: 700, y: 22, w: 260, title: "Public Internet", sub: "unreachable from the network", to: [830, 112] },
-    { type: "allowlist", x: 40, y: 150, w: 236, heading: "KNOWN NETWORKS", sub: "one allowlist object", rows: knownNetworks,
-      footer: ["AWS: managed prefix list", "Azure: IP Group", "GCP: firewall source ranges"] },
-    { type: "boundary", x: 320, y: 112, w: 640, h: 340, label: "VPC / VNet · 10.0.0.0/16" },
-    { type: "node", tone: "accent", x: 350, y: 170, w: 290, icon: "server", title: "Private workloads",
-      lines: ["no public / external IP", "mgmt + app ports ← allowlist only"] },
-    { type: "node", x: 672, y: 170, w: 258, icon: "dns", title: "Private DNS",
-      lines: ["service names resolve", "to private endpoint IPs"] },
-    { type: "node", tone: "accent", x: 350, y: 320, w: 290, h: nodeHeight(3), icon: "lan-connect", title: "Private endpoints",
-      lines: ["AWS PrivateLink", "Azure Private Link", "GCP Private Service Connect"] },
-    { type: "node", x: 672, y: 320, w: 258, icon: "cloud-lock", title: "Managed services",
-      lines: ["databases, storage, secrets", "public access disabled", "reached on private IPs"] },
-    { type: "edge", kind: "allow", points: [[276, 212], [348, 212]], label: "allow only", at: [284, 202] },
-    { type: "edge", kind: "private", points: [[640, 212], [670, 212]] },
-    { type: "edge", kind: "private", points: [[495, 254], [495, 318]], label: "in-VPC only", at: [507, 291] },
-    { type: "edge", kind: "private", points: [[640, 371], [670, 371]] }
-  ]
-};
-if (150 + allowlistHeight(3, 3) > 452) throw new Error("Shared allowlist overflows");
+// The overview. Named workloads and services make their cards taller, and the
+// rest of the drawing moves down to suit.
+function shared(o) {
+  const app = o.workloads?.length
+    ? { title: "Private workloads", lines: listed(o.workloads), note: "no public IP · allowlist only", fit: "lines" }
+    : { title: "Private workloads", lines: ["no public / external IP", "mgmt + app ports ← allowlist only"] };
+  const services = o.services?.length
+    ? { title: "Managed services", lines: listed(o.services), note: "private endpoints only", fit: "lines" }
+    : { title: "Managed services", lines: ["databases, storage, secrets", "public access disabled", "reached on private IPs"] };
+  const appHeight = Math.max(nodeHeight(2), nodeHeight(app.lines.length, footerOf(app)));
+  const row2 = 170 + appHeight + 66, endpointsHeight = nodeHeight(3);
+  const servicesHeight = Math.max(endpointsHeight, nodeHeight(services.lines.length, footerOf(services)));
+  const bottom = row2 + servicesHeight + 30, shift = bottom - 452;
+  const rows = networkRows(o);
+  if (150 + allowlistHeight(rows.length, 3) > bottom) throw new Error("Shared allowlist overflows");
+  return {
+    accent: "shared", width: 1000, height: 500 + shift,
+    // the reader's own title and summary run the full width, so the body moves below them
+    ...(o.systemName || o.summary ? { bodyOffset: 76, measureHeadings: true } : {}),
+    title: "One model across AWS · Azure · GCP",
+    subtitle: "Known-IP allowlist in → one VPC, all assets private → services reached over private endpoints",
+    legend: ["allow", "private", "blocked"],
+    items: [
+      { type: "internet", x: 700, y: 22, w: 260, title: "Public Internet", sub: "unreachable from the network", to: [830, 112] },
+      { type: "allowlist", x: 40, y: 150, w: 236, heading: "KNOWN NETWORKS", sub: "one allowlist object", rows,
+        footer: ["AWS: managed prefix list", "Azure: IP Group", "GCP: firewall source ranges"] },
+      { type: "boundary", x: 320, y: 112, w: 640, h: 340 + shift, label: "VPC / VNet · 10.0.0.0/16" },
+      { type: "node", tone: "accent", x: 350, y: 170, w: 290, h: appHeight, icon: "server", ...app },
+      { type: "node", x: 672, y: 170, w: 258, icon: "dns", title: "Private DNS",
+        lines: ["service names resolve", "to private endpoint IPs"] },
+      { type: "node", tone: "accent", x: 350, y: row2, w: 290, h: endpointsHeight, icon: "lan-connect", title: "Private endpoints",
+        lines: ["AWS PrivateLink", "Azure Private Link", "GCP Private Service Connect"] },
+      { type: "node", x: 672, y: row2, w: 258, h: servicesHeight, icon: "cloud-lock", ...services },
+      { type: "edge", kind: "allow", points: [[276, 212], [348, 212]], label: "allow only", at: [284, 202] },
+      { type: "edge", kind: "private", points: [[640, 212], [670, 212]] },
+      { type: "edge", kind: "private", points: [[495, 170 + appHeight], [495, row2 - 2]], label: "in-VPC only", at: [507, row2 - 29] },
+      { type: "edge", kind: "private", points: [[640, row2 + 51], [670, row2 + 51]] }
+    ]
+  };
+}
 
 const peerClouds = {
   aws: { label: "AWS", network: "AWS VPC", cidr: "10.0.0.0/16", subnet: "10.0.1.0/24",
@@ -239,7 +260,7 @@ function peering(left, right) {
 }
 
 export const buildDiagrams = (o = {}) => [
-  ["README.md", "architecture", shared],
+  ["README.md", "architecture", shared(o)],
   ["aws/README.md", "aws/architecture", baseline(clouds.aws, {
     title: "AWS — Locked-down VPC, access by IP allowlist",
     subtitle: "No bastion · all assets private in one VPC · services reached over PrivateLink · logs stay private",

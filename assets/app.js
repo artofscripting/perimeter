@@ -335,6 +335,8 @@
     if (values.ubuntuName) o.ubuntuName = values.ubuntuName;
     if (values.workloads) o.workloads = values.workloads;
     if (values.services) o.services = values.services;
+    // fewer than three networks: the allowlist card leaves out the unused rows
+    if (values.cidrs && values.cidrs.length < 3) o.networks = values.cidrs.length;
     if (signIn) o.idp = signIn.label;
     return Object.keys(o).length ? o : null;
   }
@@ -353,7 +355,7 @@
   var renderer = null;
   function diagramSource(url) {
     var layout = layoutOptions();
-    var m = /^(?:\.\/)?((?:aws|azure|gcp)\/(?:architecture|public-edge)|peering\/(?:aws-azure|aws-gcp|azure-gcp))(-dark)?\.svg$/.exec(url);
+    var m = /^(?:\.\/)?(architecture|(?:aws|azure|gcp)\/(?:architecture|public-edge)|peering\/(?:aws-azure|aws-gcp|azure-gcp))(-dark)?\.svg$/.exec(url);
     if (layout && m) {
       if (!renderer) {
         renderer = import(new URL("scripts/diagram-browser.js", document.baseURI).href);
@@ -1047,7 +1049,7 @@
     idpRow.appendChild(idpLabel); idpRow.appendChild(idpSelect); signInSet.appendChild(idpRow);
 
     var diagramSet = fieldset("Diagrams: private workloads");
-    hintFor(diagramSet, "val-wl-hint", "Name the workloads in your private subnet; the diagrams list them (up to four rows, " +
+    hintFor(diagramSet, "val-wl-hint", "Name the workloads in your private subnet; the diagrams list them (up to five rows, " +
       "then a count). The secure Ubuntu VM can be left out of the diagrams or given your name for it. These change the " +
       "diagrams only, not the commands.");
     var ubuntuRow = document.createElement("div"), ubuntuBox = document.createElement("input"), ubuntuLabel = document.createElement("label");
@@ -1120,7 +1122,7 @@
       examples: ["Payroll API", "Customer portal", "Batch jobs"] });
     var serviceSet = fieldset("Diagrams: managed services");
     hintFor(serviceSet, "val-svc-hint", "Name the managed services your workloads reach over private endpoints (databases, " +
-      "storage, secrets, queues). They replace the examples in the diagrams' managed services card (up to four rows, then " +
+      "storage, secrets, queues). They replace the examples in the diagrams' managed services card (up to five rows, then " +
       "a count). The diagrams only, not the commands.");
     var services = nameList(serviceSet, { id: "svc", noun: "service", hint: "val-svc-hint",
       examples: ["Orders database", "Document storage", "App secrets"] });

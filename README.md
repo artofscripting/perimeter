@@ -74,7 +74,7 @@ issuer and endpoints and names it in the edge diagrams. Under **Diagrams:
 private workloads** you can leave the secure Ubuntu VM out of the diagrams,
 rename it, and name up to 12 private workloads; under **Diagrams: managed
 services** you can replace the managed services card's entries with your own
-(up to 12 each; the diagrams list four rows,
+(up to 12 each; the diagrams list five rows,
 then a count). These only change the diagrams, which the site redraws in the
 browser with `scripts/diagram-browser.js`. **Network range**, one per cloud,
 moves that cloud's baseline off the shared `10.0.0.0/16` to another private
